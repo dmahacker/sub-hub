@@ -128,6 +128,37 @@ func (s *Service) resolve(cfg model.Config, layers []string) (rules.Resolved, er
 	return r, nil
 }
 
+// SubscribedOverlay returns the cached document of a layer that comes from a
+// link, with lines given by ID where they exist, so that the page can show it.
+func (s *Service) SubscribedOverlay(id string) (model.Overlay, error) {
+	cfg, _, err := s.Draft()
+	if err != nil {
+		return model.Overlay{}, err
+	}
+	at := slices.IndexFunc(cfg.Layers, func(l model.Layer) bool { return l.ID == id && l.Feed != nil })
+	if at < 0 {
+		return model.Overlay{}, store.ErrNotFound
+	}
+	link := cfg.Layers[at].Feed.URL
+	f, err := s.st.Feed(link)
+	if err != nil {
+		return model.Overlay{}, err
+	}
+	o, err := rules.ParseOverlay(f.Files[link])
+	if err != nil {
+		return model.Overlay{}, err
+	}
+	for _, c := range o.Categories {
+		if c.Target == nil || c.Target.Kind != model.ToLine {
+			continue
+		}
+		if i := slices.IndexFunc(cfg.Lines, func(l model.Line) bool { return l.Name == c.Target.Line }); i >= 0 {
+			c.Target.Line = cfg.Lines[i].ID
+		}
+	}
+	return o, nil
+}
+
 func (s *Service) build(cfg model.Config, layers []string, set nodeSet) (rules.Resolved, render.IR, []rules.Problem, error) {
 	r, err := s.resolve(cfg, layers)
 	if err != nil {

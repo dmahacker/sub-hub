@@ -24,7 +24,7 @@ export function SettingsPage() {
         <a className="button" href="/api/backup" download>下载备份</a>
       </Block>
       <History />
-      <Block title="高级" hint="测速、代理、匹配顺序、多层规则和文本编辑。平时用不到。">
+      <Block title="高级" hint="测速、下载代理、国家和地区数据。">
         <Link className="button" to="/settings/advanced">打开高级设置</Link>
       </Block>
     </>

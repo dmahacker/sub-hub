@@ -1,6 +1,6 @@
 import { changeDraft, queries, refresh, useDraft, useView } from '../lib/data'
 import { addLayer } from '../lib/layers'
-import type { Config, Target, View } from '../lib/types'
+import type { Category, Config, Target, View } from '../lib/types'
 import type { Editing } from './sections'
 
 /** Edits go to the topmost layer kept on the page, which the first one creates. */
@@ -29,6 +29,12 @@ export function useTraffic() {
   const view = useView()
   const c = draft.data?.config
   return { c, v: view.data, e: c && view.data ? makeEditing(c, view.data) : undefined, error: draft.error ?? view.error, retry: () => void view.refetch() }
+}
+
+/** The layers that say something about a category. */
+export function changedIn(x: Category, v: View): string[] {
+  const sections = v.sections.filter((s) => s.category === x.name)
+  return [...new Set([x.origin, x.targetFrom, ...sections.flatMap((s) => [s.origin, ...s.changedBy])])].filter((id): id is string => !!id)
 }
 
 export const followers = (v: View) => v.categories.filter((x) => x.target.kind === 'default').map((x) => x.name)

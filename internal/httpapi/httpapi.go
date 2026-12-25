@@ -89,6 +89,7 @@ func (s *server) routes() []struct {
 		{"POST /api/feeds/version", s.useFeedVersion},
 		{"POST /api/lines/preview", s.previewLine},
 		{"GET /api/layers/{id}/export", s.exportLayer},
+		{"GET /api/layers/{id}/overlay", s.subscribedOverlay},
 		{"POST /api/overlay/parse", s.parseOverlay},
 		{"GET /api/devices/{id}/link", s.deviceLink},
 		{"POST /api/devices/{id}/link", s.resetDeviceLink},
@@ -673,6 +674,15 @@ func (s *server) previewLine(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	reply(w, http.StatusOK, groups)
+	return nil
+}
+
+func (s *server) subscribedOverlay(w http.ResponseWriter, r *http.Request) error {
+	o, err := s.Service.SubscribedOverlay(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, o)
 	return nil
 }
 

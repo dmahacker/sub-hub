@@ -1,43 +1,23 @@
 import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
-import { api, changeDraft, queries, refresh, useAction, useDraft, useGeo, useSettings, useView } from '../lib/data'
-import { ago, bytes, hasTime, layerName } from '../lib/format'
+import { Link } from 'react-router'
+import { api, changeDraft, queries, refresh, useAction, useDraft, useGeo, useSettings } from '../lib/data'
+import { ago, bytes, hasTime } from '../lib/format'
 import { toast } from '../lib/toast'
-import type { Config, GeoStatus, Settings, View } from '../lib/types'
-import { Button, Checkbox, Loading, Notice, PageHeader, SelectField, TextField } from '../ui'
-import { makeEditing } from './editing'
-import { MatchForm } from './match'
-import { Order } from './order'
-import { RulesTab } from './rules'
+import type { Config, GeoStatus, Settings } from '../lib/types'
+import { Button, Checkbox, Loading, PageHeader, TextField } from '../ui'
 import { Block } from './settings'
-import { Problems } from './traffic'
-
-const tabs = [['', '测速和网络'], ['order', '匹配顺序'], ['rules', '规则库和规则层']] as const
 
 /** What works without ever being opened. */
 export function AdvancedPage() {
-  const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') ?? ''
-  return (
-    <>
-      <p><Link className="back" to="/settings"><ArrowLeft size={15} aria-hidden />设置</Link></p>
-      <PageHeader title="高级">平时用不到。这里的默认值适合大多数情况。</PageHeader>
-      <div className="tabs" role="tablist">
-        {tabs.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setParams(id ? { tab: id } : {})}>{label}</button>)}
-      </div>
-      {tab === 'order' ? <OrderTab /> : tab === 'rules' ? <RulesTab /> : <Network />}
-    </>
-  )
-}
-
-function Network() {
   const draft = useDraft()
   const settings = useSettings()
   if (!draft.data || !settings.data) return <Loading error={draft.error ?? settings.error} />
   const c = draft.data.config
   return (
     <>
+      <p><Link className="back" to="/settings"><ArrowLeft size={15} aria-hidden />设置</Link></p>
+      <PageHeader title="高级">测速和下载方式。默认值适合大多数情况。</PageHeader>
       <TestOptions key={JSON.stringify(c.test)} c={c} />
       <Proxy key={settings.data.proxy} s={settings.data} />
       <Geo s={settings.data} />
@@ -102,46 +82,4 @@ function Geo({ s }: { s: Settings }) {
       <Button busy={busy} onClick={() => void update()}>{geo.data?.some((g) => hasTime(g.at)) ? '更新' : '下载'}</Button>
     </Block>
   )
-}
-
-function OrderTab() {
-  const draft = useDraft()
-  const [shown, setShown] = useState('all')
-  const [target, setTarget] = useState('')
-  const c = draft.data?.config
-  const device = c?.devices.find((d) => d.id === shown)
-  const layers = shown === 'all' || !c ? undefined : (device?.layers ?? [])
-  const view = useView(layers)
-  if (!c) return <Loading error={draft.error} />
-  if (!c.base.url) return <p className="muted">还没有选规则库。</p>
-  if (!view.data) return <Loading error={view.error} retry={() => void view.refetch()} />
-
-  const pages = c.layers.filter((l) => !l.feed)
-  const e = { ...makeEditing(c, view.data, layers, target), readOnly: shown === 'base' }
-  const { layer } = e
-  return (
-    <>
-      <p className="muted" style={{ marginBottom: 16 }}>从上往下匹配，先匹配到的生效。拖动可以调整先后。</p>
-      <div className="toolbar">
-        <SelectField label="查看" value={shown} onChange={setShown} options={[
-          { value: 'all', label: '最终结果' }, { value: 'base', label: '只看规则库' },
-          ...c.devices.map((d, i) => ({ value: d.id, label: `${d.name} 的结果`, separated: i === 0 })),
-        ]} />
-        <SelectField label="改动写入" value={layer} onChange={setTarget} disabled={!pages.length || shown === 'base'} placeholder="我的规则（自动新建）"
-          options={pages.map((l) => ({ value: l.id, label: l.name }))} />
-        {layer && shown !== 'base' && <Link className="button" to={`/settings/advanced/layers/${layer}`}>编辑这一层</Link>}
-        <MatchForm c={c} layers={layers} detail />
-      </div>
-      {device && layer && !device.layers?.includes(layer) && <div className="notices"><Notice kind="warn">{device.name} 没有使用“{layerName(layer, c.layers)}”，写入这一层的改动对它无效。</Notice></div>}
-      <Problems v={view.data} />
-      <Order v={view.data} e={e} />
-      <Skipped v={view.data} />
-    </>
-  )
-}
-
-function Skipped({ v }: { v: View }) {
-  const list = Object.entries(v.skipped)
-  if (!list.length) return null
-  return <p className="hint" style={{ marginTop: 18 }}>有 {list.reduce((n, [, x]) => n + x, 0)} 条规则 mihomo 不支持，已跳过：{list.map(([type, n]) => `${type} ${n} 条`).join('，')}。</p>
 }

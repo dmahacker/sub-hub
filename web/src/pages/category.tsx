@@ -1,13 +1,15 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { condition, conditionOf, conditionRules, describeRule, type Condition, type Kind } from '../lib/conditions'
 import { api } from '../lib/data'
-import { newId, plain, ruleText, targetLabel } from '../lib/format'
+import { layerName, newId, plain, ruleText, targetLabel } from '../lib/format'
 import { addRules, disableCategory, removeRule, replaceRule } from '../lib/overlay'
 import type { Category, Fate, Rule, View } from '../lib/types'
 import { Button, Dot, FormDialog, IconButton, Loading, Sheet } from '../ui'
 import { ConditionInput } from './condition'
+import { changedIn } from './editing'
 import type { Editing } from './sections'
 
 const kinds: Kind[] = ['site', 'keyword', 'ip', 'port', 'app', 'country']
@@ -30,12 +32,15 @@ export function CategorySheet({ x, v, e, onClose }: { x: Category; v: View; e: E
           <footer><Button kind="danger" onClick={() => setDeleting(true)}>删除这个分类</Button></footer>
         </>
       )}
+      {changedIn(x, v).length > 0 && (
+        <p className="small muted">你改过这个分类，见 {changedIn(x, v).map((id, i) => <span key={id}>{i > 0 && '、'}<Link to={`/traffic?${new URLSearchParams({ tab: 'mine', layer: id, open: x.name })}`}>{layerName(id, e.c.layers)}</Link></span>)}</p>
+      )}
       {deleting && <DeleteDialog x={x} e={e} onDone={onClose} onClose={() => setDeleting(false)} />}
     </Sheet>
   )
 }
 
-function ConditionForm({ start, submit, onSubmit, onCancel }: { start?: Condition; submit: string; onSubmit: (rules: string[]) => Promise<boolean>; onCancel: () => void }) {
+export function ConditionForm({ start, submit, onSubmit, onCancel }: { start?: Condition; submit: string; onSubmit: (rules: string[]) => Promise<boolean>; onCancel: () => void }) {
   const [d, setD] = useState(start ?? condition('site'))
   const [busy, setBusy] = useState(false)
   const { rules, bad } = conditionRules(d)

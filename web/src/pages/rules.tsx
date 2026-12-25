@@ -1,58 +1,35 @@
-import { ArrowDown, ArrowUp, Download, Pencil, Plus, RefreshCw, Settings2 } from 'lucide-react'
+import { Pencil, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router'
-import { api, changeDraft, refresh, useAction, useDraft, useFeeds } from '../lib/data'
+import { api, changeDraft, refresh, useAction, useFeeds } from '../lib/data'
 import { ago, fullTime, interval, sectionName } from '../lib/format'
 import { addLayer } from '../lib/layers'
 import { toast } from '../lib/toast'
 import type { Config, Feed, FeedStatus, Layer, Overlay } from '../lib/types'
-import { Button, Checkbox, Empty, Field, FormDialog, IconButton, Loading, Notice, SelectField, TextField } from '../ui'
+import { Button, Checkbox, Field, FormDialog, IconButton, Loading, Notice, SelectField, TextField } from '../ui'
 
 export const ACL4SSR = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online_Full.ini'
 const intervals = [0, 6, 12, 24, 72, 168]
 
-/** Where the rules come from: the base, the layers on top and their caches. */
-export function RulesTab() {
-  const draft = useDraft()
+/** The rule library, and the files the user added by link. */
+export function Library({ c }: { c: Config }) {
   const feeds = useFeeds()
-  const [dialog, setDialog] = useState<'base' | 'new' | Layer | null>(null)
-  if (!draft.data || !feeds.data) return <Loading error={draft.error ?? feeds.error} />
-  const c = draft.data.config
-  const feed = (url: string) => feeds.data.find((f) => f.url === url)
+  const [editing, setEditing] = useState(false)
+  if (!feeds.data) return <Loading error={feeds.error} />
   const lists = feeds.data.filter((f) => f.kind === 'list')
   return (
-    <div className="stack" style={{ gap: 32 }}>
+    <>
       <section>
         <h2 style={{ marginBottom: 8 }}>规则库</h2>
-        {c.base.url ? (
-          <div className="list"><FeedItem title={sectionName('', c.base.url)} feed={c.base} status={feed(c.base.url)} onEdit={() => setDialog('base')} /></div>
-        ) : (
-          <Empty title="还没有选规则库" action={
-            <span className="inline" style={{ justifyContent: 'center' }}>
-              <Button kind="primary" onClick={() => void changeDraft((x) => ({ ...x, base: { ...x.base, url: ACL4SSR } }), '已选择 ACL4SSR')}>使用 ACL4SSR 完整版</Button>
-              <Button onClick={() => setDialog('base')}>填其他链接</Button>
-            </span>
-          }>它会按服务分好类。更新时，你自己的改动会保留。</Empty>
-        )}
-      </section>
-      <section>
-        <div className="page-header" style={{ marginBottom: 8, alignItems: 'center' }}>
-          <div className="grow"><h2>自己的规则层</h2><p className="small">叠加在规则库上，只记录不同的地方。上面的优先。</p></div>
-          <Button onClick={() => setDialog('new')}><Plus size={16} aria-hidden />新增一层</Button>
-        </div>
-        {c.layers.length ? (
-          <div className="list">{c.layers.map((l, i) => <LayerItem key={l.id} l={l} i={i} c={c} status={l.feed && feed(l.feed.url)} onEdit={() => setDialog(l)} />).reverse()}</div>
-        ) : <p className="muted">还没有。在流量页做第一次修改时会自动新建。</p>}
+        <div className="list"><FeedItem title={sectionName('', c.base.url)} feed={c.base} status={feeds.data.find((f) => f.url === c.base.url)} onEdit={() => setEditing(true)} /></div>
       </section>
       {lists.length > 0 && (
         <section>
-          <h2 style={{ marginBottom: 8 }}>自己添加的规则文件</h2>
+          <h2 style={{ marginBottom: 8 }}>你添加的服务和规则文件</h2>
           <div className="list">{lists.map((f) => <FeedItem key={f.url} title={sectionName('', f.url)} status={f} feed={{ ...c.base, url: f.url }} />)}</div>
         </section>
       )}
-      {dialog === 'base' && <BaseDialog base={c.base} onClose={() => setDialog(null)} />}
-      {dialog && dialog !== 'base' && <LayerDialog layer={dialog === 'new' ? undefined : dialog} onClose={() => setDialog(null)} />}
-    </div>
+      {editing && <BaseDialog base={c.base} onClose={() => setEditing(false)} />}
+    </>
   )
 }
 
@@ -69,7 +46,7 @@ function FeedItem({ title, feed, status, onEdit }: { title: string; feed: Feed; 
   )
 }
 
-function FeedButtons({ status, url }: { status?: FeedStatus; url: string }) {
+export function FeedButtons({ status, url }: { status?: FeedStatus; url: string }) {
   const [history, setHistory] = useState(false)
   const [update, busy] = useAction(async () => {
     try {
@@ -104,44 +81,9 @@ function HistoryDialog({ status, onClose }: { status: FeedStatus; onClose: () =>
   )
 }
 
-function FeedError({ status }: { status?: FeedStatus }) {
+export function FeedError({ status }: { status?: FeedStatus }) {
   if (!status?.lastError) return null
   return <div className="notices" style={{ marginBottom: 14 }}><Notice kind="warn">最近一次更新失败（{ago(status.lastAttempt)}）：{status.lastError}。{status.cached ? `正在使用 ${ago(status.at)}的规则。` : '还没有可用的规则。'}</Notice></div>
-}
-
-function LayerItem({ l, i, c, status, onEdit }: { l: Layer; i: number; c: Config; status?: FeedStatus; onEdit: () => void }) {
-  const o = l.overlay
-  const changes = (o.categories?.length ?? 0) + (o.sections?.length ?? 0) + (o.rules?.length ?? 0)
-  const users = c.devices.filter((d) => d.layers?.includes(l.id)).map((d) => d.name)
-  const swap = (by: number) => void changeDraft((x) => {
-    const layers = [...x.layers]
-    ;[layers[i], layers[i + by]] = [layers[i + by], layers[i]]
-    return { ...x, layers }
-  }, '已调整规则层的顺序')
-  return (
-    <div className="item">
-      <div className="row wrap">
-        <div className="grow">
-          <div className="title">{l.feed ? l.name : <Link to={`/settings/advanced/layers/${l.id}`}>{l.name}</Link>}</div>
-          <div className="sub truncate">{l.feed ? `${interval(l.feed.intervalHours)} · ${l.feed.url}` : `${changes} 处改动`} · {users.length ? `用于 ${users.join('、')}` : '没有设备使用'}</div>
-        </div>
-        {l.feed ? <FeedButtons status={status} url={l.feed.url} /> : <a className="icon-button" href={`/api/layers/${l.id}/export`} download aria-label={`导出 ${l.name}`} title="导出为文件"><Download size={16} /></a>}
-        {c.layers.length > 1 && (
-          <>
-            <IconButton label={`${l.name} 上移`} disabled={i === c.layers.length - 1} onClick={() => swap(1)}><ArrowUp size={15} /></IconButton>
-            <IconButton label={`${l.name} 下移`} disabled={i === 0} onClick={() => swap(-1)}><ArrowDown size={15} /></IconButton>
-          </>
-        )}
-        {l.feed ? <IconButton label={`编辑 ${l.name}`} onClick={onEdit}><Pencil size={16} /></IconButton> : (
-          <>
-            <IconButton label={`${l.name} 改名或删除`} onClick={onEdit}><Settings2 size={16} /></IconButton>
-            <Link className="button" to={`/settings/advanced/layers/${l.id}`}><Pencil size={14} aria-hidden />编辑规则</Link>
-          </>
-        )}
-      </div>
-      <FeedError status={status} />
-    </div>
-  )
 }
 
 function FeedFields({ f, onChange, hint }: { f: Feed; onChange: (f: Feed) => void; hint: string }) {
@@ -150,12 +92,12 @@ function FeedFields({ f, onChange, hint }: { f: Feed; onChange: (f: Feed) => voi
     <>
       <TextField label="链接" type="url" required value={f.url} onChange={(url) => onChange({ ...f, url })} placeholder="https://" hint={hint} />
       <SelectField label="更新方式" value={String(f.intervalHours)} options={options} onChange={(v) => onChange({ ...f, intervalHours: Number(v) })} />
-      <Checkbox checked={f.useProxy} onChange={(useProxy) => onChange({ ...f, useProxy })}>更新时使用代理（在“测速和网络”里填写地址）</Checkbox>
+      <Checkbox checked={f.useProxy} onChange={(useProxy) => onChange({ ...f, useProxy })}>更新时使用代理（在“设置 › 高级”里填写地址）</Checkbox>
     </>
   )
 }
 
-function BaseDialog({ base, onClose }: { base: Feed; onClose: () => void }) {
+export function BaseDialog({ base, onClose }: { base: Feed; onClose: () => void }) {
   const [f, setF] = useState(base)
   return (
     <FormDialog title="规则库" onClose={onClose} onSubmit={() => changeDraft((c) => ({ ...c, base: { ...f, url: f.url.trim() } }), '已修改规则库')}
@@ -165,7 +107,7 @@ function BaseDialog({ base, onClose }: { base: Feed; onClose: () => void }) {
   )
 }
 
-function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void }) {
+export function LayerDialog({ layer, onClose, onAdded }: { layer?: Layer; onClose: () => void; onAdded?: (id: string) => void }) {
   const [name, setName] = useState(layer?.name ?? '')
   const [kind, setKind] = useState<'page' | 'file' | 'url'>(layer?.feed ? 'url' : 'page')
   const [text, setText] = useState('')
@@ -188,7 +130,14 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
         return false
       }
     }
-    return changeDraft((c) => addLayer(c, { name: label, overlay, ...(kind === 'url' ? { feed } : {}) }).config, `已新增 ${label}`)
+    let id = ''
+    const ok = await changeDraft((c) => {
+      const made = addLayer(c, { name: label, overlay, ...(kind === 'url' ? { feed } : {}) })
+      id = made.id
+      return made.config
+    }, `已新增 ${label}`)
+    if (ok) onAdded?.(id)
+    return ok
   }
   const remove = async () => {
     const ok = await changeDraft((c) => ({
@@ -196,11 +145,11 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
     }), `已删除 ${layer?.name}`)
     if (ok) onClose()
   }
-  const kinds = [['page', '在页面上编辑'], ['file', '导入文件'], ['url', '订阅链接']] as const
+  const kinds = [['page', '自己写'], ['file', '导入文件'], ['url', '订阅别人的链接']] as const
   return (
-    <FormDialog title={layer ? `编辑 ${layer.name}` : '新增一层规则'} submit={layer ? '保存' : missing.length ? '仍然导入' : '新增'} onClose={onClose} onSubmit={save}
+    <FormDialog title={layer ? `编辑 ${layer.name}` : '再加一层规则'} submit={layer ? '保存' : missing.length ? '仍然导入' : '新增'} onClose={onClose} onSubmit={save}
       disabled={!name.trim() || (!layer && kind === 'file' && !text.trim())} extra={layer && <Button kind="danger" onClick={() => void remove()}>删除</Button>}>
-      <TextField label="名称" required autoFocus value={name} onChange={setName} placeholder="我的规则" hint={layer ? undefined : kind === 'url' ? '会放在页面编辑的层下面，并用于所有设备。' : '会放在最上面，并用于所有设备。'} />
+      <TextField label="名称" required autoFocus value={name} onChange={setName} placeholder="我的规则" hint={layer ? undefined : kind === 'url' ? '会放在你自己写的规则下面，用于所有设备。' : '会放在最上面，用于所有设备。之后可以调整。'} />
       {!layer && (
         <div className="choices" role="radiogroup" aria-label="内容从哪里来">
           {kinds.map(([k, label]) => <button key={k} type="button" role="radio" className="choice" aria-checked={kind === k} onClick={() => setKind(k)}>{label}</button>)}
@@ -209,11 +158,11 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
       {!layer && kind === 'file' && (
         <>
           <Field label="选择文件">{(id) => <input id={id} type="file" accept=".yaml,.yml" onChange={async (e) => setText((await e.target.files?.[0]?.text()) ?? '')} />}</Field>
-          <Field label="或粘贴内容" hint="sub-hub 的覆盖文件，可以从别的规则层导出得到。导入后在页面上继续编辑。">{(id) => <textarea id={id} className="input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />}</Field>
+          <Field label="或粘贴内容" hint="在“我的规则”里导出得到的文件。导入后可以在页面上继续改。">{(id) => <textarea id={id} className="input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />}</Field>
         </>
       )}
-      {kind === 'file' && missing.length > 0 && <Notice kind="warn">文件里用到的线路 {missing.join('、')} 不存在。可以先去建好同名线路再导入；仍然导入的话，对应的分类会走默认线路。</Notice>}
-      {kind === 'url' && <FeedFields f={feed} onChange={setFeed} hint="sub-hub 的覆盖文件。文件里用线路名称指定去向，线路改名后需要一起改。" />}
+      {kind === 'file' && missing.length > 0 && <Notice kind="warn">文件里用到的线路 {missing.join('、')} 不存在。可以先去建好同名线路再导入；仍然导入的话，对应的分类会跟“其他所有”走同一条线路。</Notice>}
+      {kind === 'url' && <FeedFields f={feed} onChange={setFeed} hint="在“我的规则”里导出得到的那种文件。文件里用线路名称指定去向，线路改名后需要一起改。" />}
     </FormDialog>
   )
 }

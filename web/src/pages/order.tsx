@@ -3,15 +3,48 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from '@dnd-kit/utilities'
 import { ChevronRight, GripVertical } from 'lucide-react'
 import { useState } from 'react'
-import { changeDraft } from '../lib/data'
+import { changeDraft, useView } from '../lib/data'
 import { layerName, plain, sectionTitle, targetLabel } from '../lib/format'
 import { disableCategory, moveSections, type Place } from '../lib/overlay'
-import type { Category, Section, View } from '../lib/types'
-import { Button, Dot, IconButton } from '../ui'
+import type { Category, Config, Section, View } from '../lib/types'
+import { Button, Dot, IconButton, Loading, Notice, SelectField } from '../ui'
+import { makeEditing } from './editing'
+import { MatchForm } from './match'
 import { SectionItem, type Editing } from './sections'
 
 /** Adjacent sections of one category are shown as a single row. */
 interface Group { id: string; category: Category; sections: Section[] }
+
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
+
+/** What is matched first. Devices are told apart only if they use different layers. */
+export function OrderTab({ c }: { c: Config }) {
+  const [shown, setShown] = useState('all')
+  const all = c.layers.map((l) => l.id)
+  const special = c.devices.filter((d) => !same(d.layers ?? [], all))
+  const device = special.find((d) => d.id === shown)
+  const layers = device ? (device.layers ?? []) : undefined
+  const view = useView(layers)
+  if (!view.data) return <Loading error={view.error} retry={() => void view.refetch()} />
+  const e = makeEditing(c, view.data, layers)
+  return (
+    <>
+      <div className="toolbar">
+        {special.length > 0 && <SelectField label="看哪台设备的" value={device ? shown : 'all'} onChange={setShown} options={[{ value: 'all', label: '用全部规则的设备' }, ...special.map((d) => ({ value: d.id, label: d.name }))]} />}
+        <MatchForm c={c} layers={layers} detail />
+      </div>
+      {device && e.layer && !device.layers?.includes(e.layer) && <div className="notices"><Notice kind="warn">{device.name} 没有使用“{layerName(e.layer, c.layers)}”，在这里调整对它无效。</Notice></div>}
+      <Order v={view.data} e={e} />
+      <Skipped v={view.data} />
+    </>
+  )
+}
+
+function Skipped({ v }: { v: View }) {
+  const list = Object.entries(v.skipped)
+  if (!list.length) return null
+  return <p className="hint" style={{ marginTop: 18 }}>有 {list.reduce((n, [, x]) => n + x, 0)} 条规则 mihomo 不支持，已跳过：{list.map(([type, n]) => `${type} ${n} 条`).join('，')}。</p>
+}
 
 /** All sections in the order they are matched. */
 export function Order({ v, e }: { v: View; e: Editing }) {
@@ -119,7 +152,7 @@ function Row({ g, last, e, open, onOpen, children }: {
       {open && !last && (
         <div className="sections">
           {children}
-          {!e.readOnly && !e.above.includes(category.origin ?? '') && <div><Button kind="quiet" onClick={() => void e.edit((c, layer) => disableCategory(c, layer, category.name, e.order), `已停用 ${name}`)}>停用整个分类</Button></div>}
+          {!e.readOnly && !e.above.includes(category.origin ?? '') && <div><Button kind="quiet" onClick={() => void e.edit((c, layer) => disableCategory(c, layer, category.name, e.order), `已删除 ${name}`)}>删除整个分类</Button></div>}
         </div>
       )}
     </div>

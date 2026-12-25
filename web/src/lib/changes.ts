@@ -67,3 +67,34 @@ export function layerChanges(o: Overlay, below: View, q = ''): CategoryChange[] 
     return sections.length ? [{ ...g, sections }] : []
   })
 }
+
+interface RuleChange { section: string; rule: string }
+
+/** The changes to one category without the files they are in. Lists written on
+ * the page come first, the latest at the top, so that a new site is in sight. */
+export function flatten(g: CategoryChange) {
+  const written = (s: SectionChange) => s.own && !s.url
+  const sections = [...g.sections.filter(written).reverse(), ...g.sections.filter((s) => !written(s))]
+  const pick = (key: 'rules' | 'removed') => sections.flatMap((s) => s[key].map((rule): RuleChange => ({ section: s.id, rule })))
+  return {
+    added: pick('rules'), removed: pick('removed'),
+    files: g.sections.filter((s) => s.own && s.url),
+    moved: g.sections.filter((s) => s.moved), off: g.sections.filter((s) => s.disabled),
+  }
+}
+
+/** One line about a category, for the list. */
+export function summary(g: CategoryChange): string {
+  if (g.disabled) return '已删除'
+  const { added, removed, files, moved, off } = flatten(g)
+  return [
+    g.added ? '新建的分类' : g.target && '换了线路',
+    files.length > 0 && `加入 ${files.length} 个规则文件`, added.length > 0 && `加入 ${added.length} 项`,
+    removed.length > 0 && `去掉 ${removed.length} 项`, off.length > 0 && `不用 ${off.length} 个规则文件`, moved.length > 0 && '调整过先后',
+  ].filter(Boolean).join('，')
+}
+
+export function changeTotal(o: Overlay): number {
+  const sections = (o.sections ?? []).reduce((n, s) => n + (s.op === 'add' ? (s.url ? 1 : 0) + (s.rules?.length ?? 0) : 1), 0)
+  return (o.categories?.length ?? 0) + sections + (o.rules?.length ?? 0)
+}

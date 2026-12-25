@@ -2,11 +2,10 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronRight, Pencil, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '../lib/data'
-import { layerName, newId, plain, ruleParts, ruleText, sectionTitle, targetLabel } from '../lib/format'
-import { addCategory, addRule, addSection, disableSection, removeRule, replaceRule, restoreSection } from '../lib/overlay'
+import { layerName, ruleParts, ruleText, sectionTitle } from '../lib/format'
+import { addRule, disableSection, removeRule, replaceRule, restoreSection } from '../lib/overlay'
 import type { Config, Rule, Section, View } from '../lib/types'
-import { decode } from './editing'
-import { Button, Checkbox, Field, FormDialog, IconButton, Loading, Select, SelectField, TextField, type Option } from '../ui'
+import { Button, Checkbox, IconButton, Loading, Select, type Option } from '../ui'
 
 export interface Editing {
   c: Config
@@ -16,16 +15,6 @@ export interface Editing {
   above: string[] // layers on top of it, whose objects it cannot refer to
   order: string[] // sections it can refer to
   edit: (change: (c: Config, layer: string) => Config, message: string, show?: (v: View) => View) => Promise<boolean>
-}
-
-export function targetOptions(c: Config): Option[] {
-  const fallback = targetLabel({ kind: 'default' }, c)
-  return [
-    { value: 'default', label: `默认线路（${fallback.text}）`, color: fallback.color },
-    ...c.lines.map((l) => ({ value: `line:${l.id}`, label: l.name, color: l.color })),
-    { value: 'direct', label: '直连', separated: true },
-    { value: 'reject', label: '拦截' },
-  ]
 }
 
 /** One section of a category with its rules. */
@@ -48,7 +37,7 @@ export function SectionItem({ s, e, up, down }: { s: Section; e: Editing; up?: (
                 <IconButton label={`${name} 下移`} disabled={!down} onClick={down}><ArrowDown size={15} /></IconButton>
               </>
             )}
-            <Button kind="quiet" onClick={() => void e.edit((c, layer) => disableSection(c, layer, s.id, e.order), s.origin === e.layer ? `已删除 ${name}` : `已停用 ${name}`)}>{s.origin === e.layer ? '删除' : '停用'}</Button>
+            <Button kind="quiet" onClick={() => void e.edit((c, layer) => disableSection(c, layer, s.id, e.order), `已删除 ${name}`)}>删除</Button>
           </>
         )}
       </div>
@@ -143,51 +132,5 @@ function Rules({ s, e }: { s: Section; e: Editing }) {
       {list.hasNextPage && <div className="inline muted small">已显示 {rules.length} / {total} 条 <Button kind="quiet" busy={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>再显示一些</Button></div>}
       {!e.readOnly && <RuleForm onSubmit={(rule, position) => e.edit((c, layer) => addRule(c, layer, s.id, rule, position), `已添加 ${ruleParts(rule).value}`)} />}
     </div>
-  )
-}
-
-export function AddSectionDialog({ v, e, onClose }: { v: View; e: Editing; onClose: () => void }) {
-  const [category, setCategory] = useState('new')
-  const [name, setName] = useState('')
-  const [target, setTarget] = useState('default')
-  const [kind, setKind] = useState<'rules' | 'url'>('rules')
-  const [text, setText] = useState('')
-  const [url, setUrl] = useState('')
-  const [place, setPlace] = useState('start')
-  const fresh = category === 'new'
-  const submit = () => e.edit((c, layer) => {
-    const label = fresh ? name.trim() : category
-    if (fresh) c = addCategory(c, layer, label, decode(target))
-    const first = e.order[0]
-    return addSection(c, layer, {
-      id: newId('own:'), category: label,
-      ...(kind === 'url' ? { url: url.trim() } : { rules: text.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#')).map((x) => (x.includes(',') ? x : `DOMAIN-SUFFIX,${x}`)) }),
-      ...(place === 'start' && first ? { before: first } : {}),
-    })
-  }, `已新增 ${plain(fresh ? name : category)}`)
-  const hidden = fresh && !!e.c.layers.find((l) => l.id === e.layer)?.overlay.categories?.some((x) => x.op === 'disable' && x.name === name.trim())
-  const taken = hidden || (fresh && v.categories.some((x) => x.name === name.trim()))
-  return (
-    <FormDialog title="新增规则" submit="新增" onClose={onClose} onSubmit={submit} disabled={taken || (fresh && !name.trim()) || !(kind === 'url' ? url : text).trim()}>
-      <SelectField label="属于哪个分类" value={category} onChange={setCategory}
-        options={[{ value: 'new', label: '新建一个分类' }, ...v.categories.map((x, i) => ({ value: x.name, label: plain(x.name), separated: i === 0 }))]} />
-      {fresh && (
-        <div className="fields">
-          <TextField label="分类名称" value={name} required autoFocus onChange={setName} hint={taken ? <span className="error-text">{hidden ? '这个分类被停用了，请先在页面下方恢复它' : '已有这个分类，请在上面直接选择它'}</span> : undefined} />
-          <SelectField label="走哪里" value={target} onChange={setTarget} options={targetOptions(e.c)} />
-        </div>
-      )}
-      <div className="field">
-        <span className="label">规则内容</span>
-        <div className="choices" role="radiogroup" aria-label="规则内容">
-          <button type="button" role="radio" className="choice" aria-checked={kind === 'rules'} onClick={() => setKind('rules')}>自己写</button>
-          <button type="button" role="radio" className="choice" aria-checked={kind === 'url'} onClick={() => setKind('url')}>规则文件链接</button>
-        </div>
-      </div>
-      {kind === 'rules'
-        ? <Field label="每行一条" hint="直接写域名表示该域名及其子域名，也可以写成 IP-CIDR,192.0.2.0/24,no-resolve 这样的完整格式。">{(id) => <textarea id={id} className="input" value={text} onChange={(ev) => setText(ev.target.value)} spellCheck={false} placeholder={'example.com\nDOMAIN-KEYWORD,example'} />}</Field>
-        : <TextField label="链接" type="url" value={url} onChange={setUrl} placeholder="https://…/rules.list" hint="ACL4SSR 的 .list 格式，会保存在服务器上，和规则库一起更新。" />}
-      <SelectField label="位置" value={place} onChange={setPlace} options={[{ value: 'start', label: '最前面，优先匹配' }, { value: 'end', label: '最后，其他规则都没匹配到时才用' }]} hint="之后可以拖动调整。" />
-    </FormDialog>
   )
 }

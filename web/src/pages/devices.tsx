@@ -103,11 +103,11 @@ function DeviceDialog({ device, c, exists, onClose }: { device: Device; c: Confi
       {c.layers.length > 1 && (
         <More open={c.layers.some((l) => !layers.includes(l.id))}>
           <div className="field">
-            <span className="label">这台设备使用的规则层</span>
+            <span className="label">这台设备使用哪些规则</span>
             {c.layers.map((l) => (
               <Checkbox key={l.id} checked={layers.includes(l.id)} onChange={(on) => setD({ ...d, layers: on ? [...layers, l.id] : layers.filter((x) => x !== l.id) })}>{l.name}</Checkbox>
             ))}
-            <p className="hint">默认全部使用。想让某台设备的分流和别的不同，可以在“设置 › 高级”里新建一层，只给它勾选。</p>
+            <p className="hint">默认全部使用。想让某台设备的分流和别的不同，可以在“流量 › 我的规则”里再加一层，只给它勾选。</p>
           </div>
         </More>
       )}

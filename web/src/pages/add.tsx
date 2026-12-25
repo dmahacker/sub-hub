@@ -1,6 +1,6 @@
 import { Check, Search } from 'lucide-react'
 import { useState } from 'react'
-import { addServices, categoryOf, GROUPS, searchServices, SERVICES, type Service } from '../lib/catalog'
+import { addFile, addServices, categoryOf, GROUPS, searchServices, SERVICES, type Service } from '../lib/catalog'
 import { condition, conditionRules, nameFor, type Kind } from '../lib/conditions'
 import { newId, plain, sectionName, targetLabel } from '../lib/format'
 import { addCategory, addRules, enableCategory, enableSection, setTargets } from '../lib/overlay'
@@ -10,7 +10,7 @@ import { ConditionInput, SitesNow } from './condition'
 import { decode, destinations } from './editing'
 import type { Editing } from './sections'
 
-const tabs = [['services', '选服务'], ['site', '填网站'], ['other', '其他条件']] as const
+const tabs = [['services', '选服务'], ['site', '填网站'], ['other', '其他条件'], ['file', '规则文件']] as const
 type Tab = (typeof tabs)[number][0]
 const others: Kind[] = ['ip', 'port', 'app', 'country', 'keyword']
 
@@ -20,23 +20,27 @@ export function AddDialog({ v, e, site, onClose }: { v: View; e: Editing; site?:
   const [picked, setPicked] = useState<Service[]>([])
   const [sites, setSites] = useState(condition('site', site))
   const [other, setOther] = useState(condition('ip'))
+  const [url, setUrl] = useState('')
   const [name, setName] = useState('')
   const [to, setTo] = useState('')
   const d = tab === 'site' ? sites : other
   const { rules, bad } = conditionRules(d)
-  const wanted = name.trim() || nameFor(rules)
+  const link = /^https?:\/\/\S+\.\S+/.test(url.trim()) ? url.trim() : ''
+  const suggested = tab === 'file' ? (link ? sectionName('', link).replace(/\.\w+$/, '') : '') : nameFor(rules)
+  const wanted = name.trim() || suggested
   const there = v.categories.find((x) => x.name === wanted || plain(x.name) === wanted)
   const label = there?.name ?? wanted
   const taken = tab !== 'services' && (e.c.lines.some((l) => l.name === wanted) || there?.name === v.final)
   const target = decode(to)
   const submit = () => {
     if (tab === 'services') return e.edit((c, layer) => addServices(c, layer, picked, target, v, e.order), `${picked.map((s) => s.name).join('、')} 改走 ${targetLabel(target, e.c).text}`)
+    if (tab === 'file') return e.edit((c, layer) => addFile(c, layer, label, link, target, v, e.order), `${wanted} 改走 ${targetLabel(target, e.c).text}`)
     return e.edit((c, layer) => {
       const next = there ? setTargets(c, layer, [label], target) : addCategory(enableCategory(c, layer, label), layer, label, target)
       return addRules(next, layer, newId('own:'), label, rules, e.order)
     }, `${wanted} 改走 ${targetLabel(target, e.c).text}`)
   }
-  const nothing = tab === 'services' ? !picked.length : !rules.length || bad.length > 0
+  const nothing = tab === 'services' ? !picked.length : tab === 'file' ? !link : !rules.length || bad.length > 0
   return (
     <FormDialog wide title="添加" submit="添加" onClose={onClose} onSubmit={submit} disabled={nothing || taken || !to}>
       <div className="tabs" role="tablist" style={{ margin: 0 }}>
@@ -44,9 +48,10 @@ export function AddDialog({ v, e, site, onClose }: { v: View; e: Editing; site?:
       </div>
       {tab === 'services' ? <Services v={v} e={e} picked={picked} onPick={setPicked} onSite={(text) => { setSites({ ...sites, text }); setTab('site') }} /> : (
         <>
-          <ConditionInput key={tab} d={d} onChange={tab === 'site' ? setSites : setOther} kinds={tab === 'site' ? undefined : others} autoFocus={tab === 'site'} />
+          {tab === 'file' ? <TextField label="链接" type="url" autoFocus value={url} onChange={setUrl} placeholder="https://…/rules.list" hint="别人整理好的 .list 规则文件。会保存在服务器上，每天更新。" />
+            : <ConditionInput key={tab} d={d} onChange={tab === 'site' ? setSites : setOther} kinds={tab === 'site' ? undefined : others} autoFocus={tab === 'site'} />}
           {tab === 'site' && <SitesNow text={sites.text} c={e.c} />}
-          {rules.length > 0 && <TextField label="名称" value={name} onChange={setName} placeholder={nameFor(rules)} 
+          {(tab === 'file' ? !!link : rules.length > 0) && <TextField label="名称" value={name} onChange={setName} placeholder={suggested}
             hint={taken ? <span className="error-text">这个名字已经有别的用途了，请换一个</span> : there ? '已有这个分类，会加到里面，整个分类一起改走下面选的线路。' : '在流量页上显示的名字，可以不填。'} />}
         </>
       )}

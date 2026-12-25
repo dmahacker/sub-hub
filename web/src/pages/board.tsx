@@ -10,7 +10,7 @@ import { setFinal, setTargets } from '../lib/overlay'
 import type { Category, Source, Target, View } from '../lib/types'
 import { Badge } from '../ui'
 import { CategorySheet } from './category'
-import { followers } from './editing'
+import { changedIn, followers } from './editing'
 import { RouteHead, routeOf, routes, type Route } from './overview'
 import type { Editing } from './sections'
 
@@ -54,7 +54,7 @@ export function Board({ v, e, hit, show }: { v: View; e: Editing; hit?: string; 
     )
   }
   const chip = (x: Category) => (
-    <Chip key={x.name} x={x} last={x.name === v.final} fixed={e.above.includes(x.targetFrom ?? '')} open={open === x.name} hit={hit === x.name} onOpen={() => setOpen(open === x.name ? '' : x.name)} />
+    <Chip key={x.name} x={x} last={x.name === v.final} changed={changedIn(x, v).length > 0} fixed={e.above.includes(x.targetFrom ?? '')} open={open === x.name} hit={hit === x.name} onOpen={() => setOpen(open === x.name ? '' : x.name)} />
   )
   const moving = v.categories.find((x) => x.name === dragged)
   const opened = v.categories.find((x) => x.name === open)
@@ -99,13 +99,14 @@ function Zone({ z, sources, from, chips }: { z: Route; sources: Source[]; from: 
   )
 }
 
-function Chip({ x, last, fixed, open, hit, onOpen }: { x: Category; last: boolean; fixed: boolean; open: boolean; hit: boolean; onOpen: () => void }) {
+function Chip({ x, last, changed, fixed, open, hit, onOpen }: { x: Category; last: boolean; changed: boolean; fixed: boolean; open: boolean; hit: boolean; onOpen: () => void }) {
   const { setNodeRef, attributes, listeners, isDragging } = useDraggable({ id: x.name, disabled: fixed, attributes: { roleDescription: '可拖动的分类' } })
   return (
-    <button ref={setNodeRef} type="button" {...attributes} {...listeners} aria-disabled={undefined} title={fixed ? '去向由另一层规则决定，见“设置 › 高级”' : undefined}
+    <button ref={setNodeRef} type="button" {...attributes} {...listeners} aria-disabled={undefined} title={fixed ? '它走哪里由更上面一层规则决定，见“我的规则”' : undefined}
       className={`chip ${fixed ? 'fixed' : ''} ${isDragging ? 'gone' : ''} ${hit ? 'hit' : ''}`} aria-expanded={open} onClick={onOpen}>
       {!fixed && <GripVertical size={14} aria-hidden />}
       <strong>{last ? '其他所有' : plain(x.name)}</strong>
+      {changed && <span className="mine" role="img" aria-label="有你的改动" title="有你的改动" />}
       {x.isNew && <span className="tag accent" title="规则库里新出现的分类">新</span>}
     </button>
   )

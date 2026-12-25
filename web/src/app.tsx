@@ -7,7 +7,6 @@ import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
 import { AdvancedPage } from './pages/advanced'
 import { DevicesPage } from './pages/devices'
-import { LayerPage } from './pages/layer'
 import { LinesPage } from './pages/lines'
 import { OverviewPage } from './pages/overview'
 import { SettingsPage } from './pages/settings'
@@ -126,7 +125,6 @@ function Frame({ me }: { me: Me }) {
           <Route path="/lines" element={<LinesPage />} />
           <Route path="/traffic" element={<TrafficPage />} />
           <Route path="/settings/advanced" element={<AdvancedPage />} />
-          <Route path="/settings/advanced/layers/:id" element={<LayerPage />} />
           <Route path="/devices" element={<DevicesPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

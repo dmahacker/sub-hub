@@ -457,6 +457,13 @@ func TestLayerFeedsAndPageSections(t *testing.T) {
 			t.Errorf("missing %q (error %q)", want, out.Error)
 		}
 	}
+	o, err := e.SubscribedOverlay("remote")
+	if err != nil || len(o.Sections) != 1 || o.Categories[0].Target.Line != cfg.Lines[1].ID {
+		t.Fatalf("%+v %v", o, err)
+	}
+	if _, err := e.SubscribedOverlay("mine"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a layer kept on the page is not subscribed: %v", err)
+	}
 	// Renaming the line breaks the document's reference and must not reroute.
 	cfg.Lines[1].Name = "便宜"
 	e.publish(cfg)

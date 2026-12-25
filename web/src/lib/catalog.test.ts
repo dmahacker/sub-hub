@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { addServices, categoryOf, searchServices, SERVICES } from './catalog'
+import { addFile, addServices, categoryOf, searchServices, SERVICES } from './catalog'
 import type { Config, Section, View } from './types'
 
 const s = (id: string, category: string, url = '', origin = ''): Section => ({ id, category, url, origin, changedBy: [], count: 1 })
@@ -44,4 +44,12 @@ it('keeps wide lists below the services they contain', () => {
   const sites = [s('own:1', 'Mine', '', 'm'), ...base]
   const two = addServices(config, 'm', [service('Spotify')], { kind: 'direct' }, view(sites), ['own:1', ...start])
   expect(two.layers[0].overlay.sections?.[0].before).toBe('a') // single sites stay first
+})
+
+it('puts a rule file above the library but below single sites', () => {
+  const v = view([s('mine', 'x', '', 'm'), ...base])
+  const next = addFile(config, 'm', 'Work', 'https://x.example/work.list', { kind: 'direct' }, v, v.sections.map((x) => x.id))
+  const o = next.layers.find((l) => l.id === 'm')!.overlay
+  expect(o.sections?.at(-1)).toMatchObject({ op: 'add', category: 'Work', url: 'https://x.example/work.list', before: 'a' })
+  expect(o.categories?.at(-1)).toEqual({ op: 'add', name: 'Work', target: { kind: 'direct' } })
 })

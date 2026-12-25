@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { layerChanges } from './changes'
+import { changeTotal, flatten, layerChanges, summary } from './changes'
 import type { Overlay, View } from './types'
 
 const below: View = {
@@ -35,4 +35,25 @@ it('searches rules and names', () => {
   expect(layerChanges(overlay, below, 'B.EXAMPLE').flatMap((g) => g.sections.flatMap((s) => s.rules))).toEqual(['DOMAIN,b.example'])
   expect(layerChanges(overlay, below, 'crypto')[0].sections[0].rules).toHaveLength(2)
   expect(layerChanges(overlay, below, 'nothing')).toEqual([])
+})
+
+it('says in words what changed', () => {
+  const [crypto, ai, video] = layerChanges(overlay, below)
+  expect(summary(crypto)).toBe('新建的分类，加入 2 项')
+  expect(summary(ai)).toBe('去掉 1 项，调整过先后')
+  expect(summary(video)).toBe('换了线路，不用 1 个规则文件')
+  expect(flatten(crypto).added).toEqual([{ section: 'crypto', rule: 'DOMAIN,a.example' }, { section: 'crypto', rule: 'DOMAIN,b.example' }])
+  expect(flatten(ai).removed).toEqual([{ section: 'ai#1', rule: 'DOMAIN,c.example' }])
+  expect(summary({ name: 'X', added: false, disabled: true, sections: [] })).toBe('已删除')
+})
+
+it('counts what the list shows', () => {
+  expect(changeTotal(overlay)).toBe(8)
+  expect(changeTotal({})).toBe(0)
+  expect(changeTotal({ sections: [{ op: 'add', id: 'f', category: 'AI', url: 'https://x.example/f.list' }] })).toBe(1)
+})
+
+it('shows what was added last first', () => {
+  const o: Overlay = { sections: [{ op: 'add', id: 'f', category: 'AI', url: 'https://x.example/f.list', rules: ['DOMAIN,old.example'] }, { op: 'add', id: 'one', category: 'AI', rules: ['DOMAIN,one.example'] }, { op: 'add', id: 'two', category: 'AI', rules: ['DOMAIN,two.example'] }] }
+  expect(flatten(layerChanges(o, below)[0]).added.map((r) => r.section)).toEqual(['two', 'one', 'f'])
 })

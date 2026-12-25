@@ -148,6 +148,21 @@ export function restoreSection(c: Config, layer: string, id: string, order: stri
   })
 }
 
+/** Drops everything a layer says about a category. `ids` are the sections of it
+ * that the layer touches; what was added here is deleted. */
+export function resetCategory(c: Config, layer: string, name: string, ids: string[], order: string[]): Config {
+  const o = c.layers.find((l) => l.id === layer)?.overlay ?? {}
+  if (isOwnCategory(o, name)) return disableCategory(c, layer, name, order)
+  let left = order
+  for (const id of ids) {
+    if (sections(o).some((s) => s.op === 'add' && s.id === id)) {
+      c = disableSection(c, layer, id, left)
+      left = left.filter((x) => x !== id)
+    } else c = restoreSection(enableSection(c, layer, id), layer, id, left)
+  }
+  return edit(c, layer, (x) => ({ ...x, categories: categories(x).filter((y) => y.name !== name) }))
+}
+
 const ownList = (o: Overlay, id: string) => sections(o).find((s) => s.op === 'add' && s.id === id && !s.url)
 
 function setOwnList(o: Overlay, id: string, list: string[]): Overlay {

@@ -96,3 +96,11 @@ export function addServices(c: Config, layer: string, picked: Service[], target:
   }
   return c
 }
+
+/** Sends what a rule file lists to a target, above the rule library and other
+ * files but below single sites. */
+export function addFile(c: Config, layer: string, name: string, url: string, target: Target, v: View, order: string[]): Config {
+  const next = v.sections.find((s) => order.includes(s.id) && (!s.origin || s.url))
+  c = v.categories.some((x) => x.name === name) ? setTargets(c, layer, [name], target) : addCategory(enableCategory(c, layer, name), layer, name, target)
+  return addSection(c, layer, { id: newId('own:'), category: name, url, ...(next ? { before: next.id } : {}) })
+}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Config, Overlay } from './types'
 import {
   addCategory, addRule, addSection, changeCount, disableCategory, disableSection, dropStale, enableCategory, enableSection, moveSection, moveSections,
-  addRules, removeRule, dropAllStale, setFinal, replaceLine, replaceRule, restoreCategory, restoreSection, setTargets,
+  addRules, removeRule, resetCategory, dropAllStale, setFinal, replaceLine, replaceRule, restoreCategory, restoreSection, setTargets,
 } from './overlay'
 
 const config = (mine: Overlay = {}): Config => ({
@@ -199,4 +199,23 @@ it('moves the final category without taking others along', () => {
   expect(c.defaultLine).toBe('l2')
   expect(mine(c).categories).toEqual([{ op: 'set', name: 'Rest', target: { kind: 'line', line: 'l2' } }, { op: 'set', name: 'AI', target: { kind: 'line', line: 'l1' } }])
   expect(setFinal(start, 'mine', 'Rest', { kind: 'direct' }, ['Rest', 'AI']).defaultLine).toBe('l1')
+})
+
+describe('undoing everything about one category', () => {
+  it('drops targets, rules, files and places, and nothing else', () => {
+    const c = config({
+      categories: [{ op: 'set', name: 'AI', target: { kind: 'direct' } }, { op: 'disable', name: 'AI' }, { op: 'set', name: 'Video', target: { kind: 'direct' } }],
+      sections: [{ op: 'add', id: 'own:1', category: 'AI', rules: ['DOMAIN,a.example'] }, { op: 'move', id: 'ai#1', before: 'video#1' }, { op: 'disable', id: 'ai#2' }, { op: 'disable', id: 'video#1' }],
+      rules: [{ op: 'remove', section: 'ai#1', rule: 'DOMAIN,b.example' }, { op: 'add', section: 'video#1', rule: 'DOMAIN,c.example' }],
+    })
+    expect(mine(resetCategory(c, 'mine', 'AI', ['own:1', 'ai#1', 'ai#2'], ['own:1', 'ai#1', 'video#1']))).toEqual({
+      categories: [{ op: 'set', name: 'Video', target: { kind: 'direct' } }],
+      sections: [{ op: 'disable', id: 'video#1' }],
+      rules: [{ op: 'add', section: 'video#1', rule: 'DOMAIN,c.example' }],
+    })
+  })
+  it('deletes a category that was added here', () => {
+    const c = config({ categories: [{ op: 'add', name: 'New', target: { kind: 'direct' } }], sections: [{ op: 'add', id: 'own:1', category: 'New', rules: ['DOMAIN,a.example'] }] })
+    expect(mine(resetCategory(c, 'mine', 'New', ['own:1'], ['own:1']))).toEqual({ categories: [], sections: [], rules: [] })
+  })
 })
