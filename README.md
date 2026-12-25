@@ -29,10 +29,11 @@ make build-all        # 同时编译 amd64 和 arm64
 
 ### Docker
 
+main 分支每次更新都会构建镜像 `ghcr.io/dmahacker/sub-hub:latest`（amd64 和 arm64）。
+
 ```sh
-docker build -t subhub .
-docker run --rm -it -v subhub:/data subhub set-password
-docker run -d --name subhub --restart unless-stopped -p 127.0.0.1:8080:8080 -v subhub:/data subhub
+docker run --rm -it -v subhub:/data ghcr.io/dmahacker/sub-hub set-password
+docker run -d --name subhub --restart unless-stopped -p 127.0.0.1:8080:8080 -v subhub:/data ghcr.io/dmahacker/sub-hub
 ```
 
 这样只有本机能访问，适合再接一个反向代理。只在家里局域网用时，把 `127.0.0.1:` 去掉即可。直接挂载宿主目录时，先把目录属主改成 1000。
