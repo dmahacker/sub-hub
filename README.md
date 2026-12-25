@@ -101,7 +101,7 @@ cd web && pnpm dev               # 前端，接口转发到 127.0.0.1:8080
 
 ## 许可
 
-本项目链接了 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35（GPL-3.0）。分发本程序时需要遵守 GPL-3.0。
+本项目以 [GPL-3.0](LICENSE) 发布，因为它链接了同为 GPL-3.0 的 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35。
 
 页面上可选的服务，域名来自 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)，由服务器在使用时下载，不随程序分发。
 

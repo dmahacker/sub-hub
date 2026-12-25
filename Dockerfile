@@ -23,6 +23,7 @@ FROM alpine:3
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 1000 subhub
 COPY --from=build /out/subhub /usr/local/bin/subhub
 COPY --from=build --chown=1000:1000 /out/data /data
+COPY LICENSE /usr/share/licenses/subhub/LICENSE
 USER 1000
 ENV SUBHUB_DATA=/data SUBHUB_LISTEN=:8080
 VOLUME /data
