@@ -1,5 +1,6 @@
-import { ArrowDown, ArrowUp, Download, Pencil, Plus, RefreshCw } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Pencil, Plus, RefreshCw, Settings2 } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { api, changeDraft, refresh, useAction, useDraft, useFeeds } from '../lib/data'
 import { ago, fullTime, interval, sectionName } from '../lib/format'
 import { addLayer } from '../lib/layers'
@@ -58,7 +59,7 @@ export function RulesTab() {
 function FeedItem({ title, feed, status, onEdit }: { title: string; feed: Feed; status?: FeedStatus; onEdit?: () => void }) {
   return (
     <div className="item">
-      <div className="row">
+      <div className="row wrap">
         <div className="grow"><div className="title">{title}</div><div className="sub truncate" title={feed.url}>{interval(feed.intervalHours)} · {feed.url}</div></div>
         <FeedButtons status={status} url={feed.url} />
         {onEdit && <IconButton label={`编辑 ${title}`} onClick={onEdit}><Pencil size={16} /></IconButton>}
@@ -119,9 +120,9 @@ function LayerItem({ l, i, c, status, onEdit }: { l: Layer; i: number; c: Config
   }, '已调整规则层的顺序')
   return (
     <div className="item">
-      <div className="row">
+      <div className="row wrap">
         <div className="grow">
-          <div className="title">{l.name}</div>
+          <div className="title">{l.feed ? l.name : <Link to={`/traffic/layers/${l.id}`}>{l.name}</Link>}</div>
           <div className="sub truncate">{l.feed ? `${interval(l.feed.intervalHours)} · ${l.feed.url}` : `${changes} 处改动`} · {users.length ? `用于 ${users.join('、')}` : '没有设备使用'}</div>
         </div>
         {l.feed ? <FeedButtons status={status} url={l.feed.url} /> : <a className="icon-button" href={`/api/layers/${l.id}/export`} download aria-label={`导出 ${l.name}`} title="导出为文件"><Download size={16} /></a>}
@@ -131,7 +132,12 @@ function LayerItem({ l, i, c, status, onEdit }: { l: Layer; i: number; c: Config
             <IconButton label={`${l.name} 下移`} disabled={i === 0} onClick={() => swap(-1)}><ArrowDown size={15} /></IconButton>
           </>
         )}
-        <IconButton label={`编辑 ${l.name}`} onClick={onEdit}><Pencil size={16} /></IconButton>
+        {l.feed ? <IconButton label={`编辑 ${l.name}`} onClick={onEdit}><Pencil size={16} /></IconButton> : (
+          <>
+            <IconButton label={`${l.name} 改名或删除`} onClick={onEdit}><Settings2 size={16} /></IconButton>
+            <Link className="button" to={`/traffic/layers/${l.id}`}><Pencil size={14} aria-hidden />编辑规则</Link>
+          </>
+        )}
       </div>
       <FeedError status={status} />
     </div>

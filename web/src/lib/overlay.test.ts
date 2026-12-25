@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Config, Overlay } from './types'
 import {
   addCategory, addRule, addSection, changeCount, disableCategory, disableSection, dropStale, enableCategory, enableSection, moveSection, moveSections,
-  removeRule, restoreCategory, restoreSection, setTargets,
+  removeRule, replaceRule, restoreCategory, restoreSection, setTargets,
 } from './overlay'
 
 const config = (mine: Overlay = {}): Config => ({
@@ -120,6 +120,37 @@ describe('rules', () => {
     c = removeRule(c, 'mine', 'own:1', 'DOMAIN,a.example')
     c = addRule(c, 'mine', 'own:1', 'DOMAIN,c.example', 'start')
     expect(mine(c).sections).toEqual([{ op: 'add', id: 'own:1', category: 'AI', rules: ['DOMAIN,c.example', 'DOMAIN,b.example'] }])
+  })
+})
+
+describe('editing a rule', () => {
+  it('keeps its place in an own list and drops a duplicate', () => {
+    let c = addSection(config(), 'mine', { id: 'x', category: 'AI', rules: ['DOMAIN,a.example', 'DOMAIN,b.example', 'DOMAIN,c.example'] })
+    c = replaceRule(c, 'mine', 'x', 'DOMAIN,a.example', 'DOMAIN-SUFFIX,a.example')
+    c = replaceRule(c, 'mine', 'x', 'DOMAIN,b.example', 'DOMAIN,c.example')
+    expect(mine(c).sections![0].rules).toEqual(['DOMAIN-SUFFIX,a.example', 'DOMAIN,c.example'])
+  })
+  it('keeps an own section while other changes still add rules to it', () => {
+    const c = config({ sections: [{ op: 'add', id: 'x', category: 'AI', rules: ['DOMAIN,a.example'] }], rules: [{ op: 'add', section: 'x', rule: 'DOMAIN,b.example' }] })
+    expect(mine(removeRule(c, 'mine', 'x', 'DOMAIN,a.example'))).toEqual({ sections: [{ op: 'add', id: 'x', category: 'AI', rules: ['DOMAIN,b.example'] }], rules: [] })
+  })
+  it('changes an added rule where it is', () => {
+    let c = addRule(config(), 'mine', 'a', 'DOMAIN,x.example', 'start')
+    c = addRule(c, 'mine', 'a', 'DOMAIN,y.example', 'end')
+    expect(mine(replaceRule(c, 'mine', 'a', 'DOMAIN,x.example', 'DOMAIN,z.example')).rules).toEqual([
+      { op: 'add', section: 'a', position: 'start', rule: 'DOMAIN,z.example' }, { op: 'add', section: 'a', position: 'end', rule: 'DOMAIN,y.example' },
+    ])
+  })
+  it('replaces a rule from below', () => {
+    const c = replaceRule(config(), 'mine', 'a', 'DOMAIN,x.example', 'DOMAIN,z.example')
+    expect(mine(c).rules).toEqual([
+      { op: 'remove', section: 'a', rule: 'DOMAIN,x.example' }, { op: 'add', section: 'a', position: 'start', rule: 'DOMAIN,z.example' },
+    ])
+  })
+  it('changes only the options of a rule from below, which can then be deleted', () => {
+    const c = replaceRule(config(), 'mine', 'a', 'IP-CIDR,192.0.2.0/24', 'IP-CIDR,192.0.2.0/24,no-resolve')
+    expect(mine(c).rules!.map((r) => r.op)).toEqual(['remove', 'add'])
+    expect(mine(removeRule(c, 'mine', 'a', 'IP-CIDR,192.0.2.0/24')).rules).toEqual([{ op: 'remove', section: 'a', rule: 'IP-CIDR,192.0.2.0/24' }])
   })
 })
 

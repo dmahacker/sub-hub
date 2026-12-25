@@ -441,3 +441,29 @@ func TestMatchAddress(t *testing.T) {
 		t.Errorf("match = %+v", m)
 	}
 }
+
+// The page shows this document for editing, so each small change takes one line.
+func TestFormatOverlayIsCompact(t *testing.T) {
+	o := model.Overlay{
+		Categories: []model.CategoryOp{{Op: "add", Name: "💰 Crypto", Target: to("line", "l1")}},
+		Sections:   []model.SectionOp{{Op: "add", ID: "x", Category: "💰 Crypto", Rules: []string{"DOMAIN,a.example", "DOMAIN,b.example"}}, {Op: "disable", ID: "https://x.example/a.list#1"}},
+		Rules:      []model.RuleOp{{Op: "add", Section: "x", Position: "end", Rule: "DOMAIN-REGEX,^a{1,2}: [b]$"}},
+	}
+	out, err := FormatOverlay(o, []model.Line{{ID: "l1", Name: "高质量"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\n  - {op: add, name: \"💰 Crypto\", target:", "\n  - {op: disable, id:", "\n  - {op: add, section: x, position: end, rule:", "\n      - DOMAIN,b.example\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	back, err := ParseOverlay(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Categories[0].Target.Line = "高质量"
+	if !reflect.DeepEqual(back, o) {
+		t.Fatalf("got %+v\nwant %+v", back, o)
+	}
+}

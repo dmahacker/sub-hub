@@ -484,4 +484,8 @@ func TestImportedSectionsGetNewIDs(t *testing.T) {
 	if id := got.Sections[0].ID; id == "own-1" || got.Sections[1].ID != id || got.Rules[0].Section != id {
 		t.Fatalf("%+v", got)
 	}
+	// Editing the text of that layer replaces it, so its identifiers stay.
+	if got := decode[reply](t, e.want(200, e.do("POST", "/api/overlay/parse?layer=m", doc))).Overlay; got.Sections[0].ID != "own-1" {
+		t.Fatalf("%+v", got)
+	}
 }

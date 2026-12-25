@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/netip"
 	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -292,14 +295,43 @@ func FormatOverlay(o model.Overlay, all []model.Line) ([]byte, error) {
 		}
 	}
 	o.Categories = cats
+	var doc yaml.Node
+	if err := doc.Encode(overlayDoc{Version: 1, Overlay: o}); err != nil {
+		return nil, err
+	}
+	for _, list := range doc.Content {
+		for _, item := range list.Content { // one line each, except lists of rules
+			if !slices.ContainsFunc(item.Content, func(n *yaml.Node) bool { return n.Kind == yaml.SequenceNode }) {
+				item.Style = yaml.FlowStyle
+			}
+		}
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(overlayDoc{Version: 1, Overlay: o}); err != nil {
+	if err := enc.Encode(&doc); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), enc.Close()
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	// The encoder escapes emoji, which category names are full of.
+	readable := escaped.ReplaceAllFunc(buf.Bytes(), func(b []byte) []byte {
+		if n, err := strconv.ParseInt(string(b[2:]), 16, 32); len(b) == 10 && err == nil {
+			return []byte(string(rune(n)))
+		}
+		return b
+	})
+	var a, b overlayDoc
+	if yaml.Unmarshal(buf.Bytes(), &a) == nil && yaml.Unmarshal(readable, &b) == nil && reflect.DeepEqual(a, b) {
+		return readable, nil
+	}
+	return buf.Bytes(), nil
 }
+
+// escaped matches any escape, so that the U of an escaped backslash is not
+// taken for the start of one.
+var escaped = regexp.MustCompile(`\\(U[0-9A-F]{8}|.)`)
 
 // CheckOverlay reports structural mistakes. Whether the objects still exist is
 // checked by Resolve.

@@ -138,11 +138,11 @@ export function moveSections(c: Config, layer: string, ids: string[], place: Pla
 
 export const moveSection = (c: Config, layer: string, id: string, place: Place) => moveSections(c, layer, [id], place)
 
-/** Drops this layer's changes to a section without disturbing the order of the
- * others. A section added here stays. */
-export function restoreSection(c: Config, layer: string, id: string, order: string[] = []): Config {
+/** Drops this layer's changes to a section, or only its position, without
+ * disturbing the order of the others. A section added here stays. */
+export function restoreSection(c: Config, layer: string, id: string, order: string[] = [], onlyPlace = false): Config {
   return edit(c, layer, (o) => {
-    const next = { ...o, sections: sections(o).filter((s) => s.id !== id || s.op !== 'move'), rules: rules(o).filter((r) => r.section !== id) }
+    const next = { ...o, sections: sections(o).filter((s) => s.id !== id || s.op !== 'move'), rules: rules(o).filter((r) => onlyPlace || r.section !== id) }
     const moved = next.sections.length < sections(o).length
     return moved && next.sections.some((s) => refersTo(s, [id])) ? arrange(next, order, [id]) : next
   })
@@ -173,15 +173,43 @@ export function removeRule(c: Config, layer: string, section: string, rule: stri
   const key = ruleKey(rule)
   const current = c.layers.find((l) => l.id === layer)?.overlay ?? {}
   const own = ownList(current, section)
-  if (own) {
+  if (own?.rules?.some((r) => ruleKey(r) === key)) {
     const rest = (own.rules ?? []).filter((r) => ruleKey(r) !== key)
-    return rest.length ? edit(c, layer, (o) => setOwnList(o, section, rest)) : disableSection(c, layer, section, order)
+    if (rest.length) return edit(c, layer, (o) => setOwnList(o, section, rest))
+    const added = (r: RuleOp) => r.op === 'add' && r.section === section
+    const more = rules(current).filter(added).map((r) => r.rule)
+    if (!more.length) return disableSection(c, layer, section, order)
+    return edit(c, layer, (o) => ({ ...setOwnList(o, section, more), rules: rules(o).filter((r) => !added(r)) }))
   }
   return edit(c, layer, (o) => {
     const same = (r: RuleOp) => r.section === section && ruleKey(r.rule) === key
     const rest = rules(o).filter((r) => !same(r))
-    if (rules(o).some((r) => same(r) && r.op === 'add')) return { ...o, rules: rest }
+    const below = rules(o).some((r) => same(r) && r.op === 'remove') // it was replaced, so it exists there too
+    if (!below && rules(o).some((r) => same(r) && r.op === 'add')) return { ...o, rules: rest }
     return { ...o, rules: [...rest, { op: 'remove', section, rule: key }] }
+  })
+}
+
+/** Edits a rule. Those from below are removed and added again at the start. */
+export function replaceRule(c: Config, layer: string, section: string, old: string, rule: string): Config {
+  const from = ruleKey(old)
+  const to = ruleKey(rule)
+  return edit(c, layer, (o) => {
+    const list = ownList(o, section)?.rules ?? []
+    if (list.some((r) => ruleKey(r) === from)) {
+      return setOwnList(o, section, list.flatMap((r) => (ruleKey(r) === from ? [rule] : ruleKey(r) === to ? [] : [r])))
+    }
+    const is = (r: RuleOp, op: RuleOp['op'], key: string) => r.op === op && r.section === section && ruleKey(r.rule) === key
+    const added = rules(o).some((r) => is(r, 'add', from))
+    if (from !== to && rules(o).some((r) => is(r, 'remove', to))) { // back to what the layers below have
+      const rest = rules(o).filter((r) => !is(r, 'add', from) && !is(r, 'remove', to))
+      return { ...o, rules: added ? rest : [...rest, { op: 'remove', section, rule: from }] }
+    }
+    if (added) {
+      const rest = from === to ? rules(o) : rules(o).filter((r) => !is(r, 'add', to))
+      return { ...o, rules: rest.map((r) => (is(r, 'add', from) ? { ...r, rule } : r)) }
+    }
+    return { ...o, rules: [...rules(o), { op: 'remove', section, rule: from }, { op: 'add', section, position: 'start', rule }] }
   })
 }
 

@@ -1,3 +1,4 @@
+import { ruleParts, ruleText } from './format'
 import { describe, expect, it } from 'vitest'
 import { ago, interval, plain, sectionName, traffic } from './format'
 
@@ -31,4 +32,8 @@ it('names intervals and sections', () => {
   expect(sectionName('inline:GEOIP,CN#1')).toBe('GEOIP,CN')
   expect(sectionName('https://x.example.com/100%.list#1')).toBe('100%.list')
   expect(sectionName('own:abc')).toBe('自己写的规则')
+})
+
+it('takes rules apart and puts them together', () => {
+  for (const text of ['DOMAIN,a.example', 'IP-CIDR,192.0.2.0/24,no-resolve', 'DOMAIN-REGEX,^a{1,2}$']) expect(ruleText(ruleParts(text))).toBe(text)
 })

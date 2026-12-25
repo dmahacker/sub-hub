@@ -91,6 +91,22 @@ export function sectionName(id: string, url?: string): string {
   }
 }
 
+/** Sections written in a layer have an identifier instead of a file name. */
+export function sectionTitle(s: { id: string; url?: string }): string {
+  return s.url || s.id.startsWith('inline:') || s.id.includes('://') ? sectionName(s.id, s.url) : '自己写的规则'
+}
+
+export interface RuleParts { type: string; value: string; noResolve?: boolean }
+
+export const ruleText = (r: RuleParts) => `${r.type},${r.value}${r.noResolve ? ',no-resolve' : ''}`
+
+export function ruleParts(text: string): RuleParts {
+  const [first, ...rest] = text.split(',')
+  const type = first.trim().toUpperCase()
+  if (type === 'DOMAIN-REGEX') return { type, value: rest.join(',') }
+  return { type, value: rest[0]?.trim() ?? '', noResolve: rest.slice(1).some((x) => x.trim() === 'no-resolve') }
+}
+
 export function layerName(id: string | undefined, layers: Layer[]): string {
   return id ? (layers.find((l) => l.id === id)?.name ?? '已删除的层') : '基础规则'
 }

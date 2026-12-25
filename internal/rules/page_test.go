@@ -128,6 +128,18 @@ func TestRestoringOneSectionLeavesTheOthers(t *testing.T) {
 	p.want("S1 S4 S2 S3")
 }
 
+func TestReplacingARuleFromBelow(t *testing.T) {
+	p := newPage(t, "A", "B")
+	p.do("replaceRule", "A", "DOMAIN,a.example", "DOMAIN-SUFFIX,new.example")
+	p.want("A B")
+	if m := Match(p.resolve(), "a.example"); m.Category != "Rest" {
+		t.Fatalf("%+v", m)
+	}
+	if m := Match(p.resolve(), "x.new.example"); m.Category != "A" {
+		t.Fatalf("%+v", m)
+	}
+}
+
 // Whatever the user does, the page's own idea of the order must hold.
 func TestRandomPageEdits(t *testing.T) {
 	for seed := range uint64(40) {

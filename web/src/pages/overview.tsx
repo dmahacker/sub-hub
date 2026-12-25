@@ -5,7 +5,7 @@ import { ago, fullTime, hasTime, MODES, plain } from '../lib/format'
 import type { Category, Config, Line, Match, Source, Target, View } from '../lib/types'
 import { Badge, Loading } from '../ui'
 import { CopyLink } from './devices'
-import { MatchForm } from './traffic'
+import { MatchForm } from './match'
 
 export function OverviewPage() {
   const draft = useDraft()
@@ -116,21 +116,22 @@ function Journey({ steps, short }: { steps: Step[]; short: boolean }) {
   )
 }
 
-interface Route { key: string; name: string; color: string; line?: Line; stations: Category[] }
+export interface Route { key: string; name: string; color: string; line?: Line; stations: Category[] }
 
-function routes(v: View, c: Config): Route[] {
+/** `all` keeps the built-in destinations that nothing uses. */
+export function routes(v: View, c: Config, all = false): Route[] {
   const order = [...new Set([...v.sections.map((s) => s.category), v.final])]
   const stations = order.map((name) => v.categories.find((x) => x.name === name)).filter((x) => !!x)
   const of = (key: string) => stations.filter((s) => routeOf(s.target, c) === key)
-  const all: Route[] = [
+  const list: Route[] = [
     ...c.lines.map((l) => ({ key: l.id, name: l.name, color: l.color, line: l, stations: of(l.id) })),
     { key: 'direct', name: '直连', color: 'direct', stations: of('direct') },
     { key: 'reject', name: '拦截', color: 'reject', stations: of('reject') },
   ]
-  return all.filter((r) => r.line || r.stations.length)
+  return list.filter((r) => all || r.line || r.stations.length)
 }
 
-const routeOf = (t: Target, c: Config) => (t.kind === 'line' ? t.line : t.kind === 'default' ? c.defaultLine : t.kind)
+export const routeOf = (t: Target, c: Config) => (t.kind === 'line' ? t.line : t.kind === 'default' ? c.defaultLine : t.kind)
 
 const trackY = 17 // centre of the track in a row, as in styles.css
 
@@ -200,7 +201,7 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
   )
 }
 
-function RouteHead({ r, sources }: { r: Route; sources: Source[] }) {
+export function RouteHead({ r, sources }: { r: Route; sources: Source[] }) {
   if (!r.line) return <div className="route-head"><Badge name={r.name} color={r.color} /><strong>{r.name}</strong><span className="muted small">{r.key === 'reject' ? '不让连接' : '不经过机场'}</span></div>
   return <LineHead l={r.line} sources={sources} />
 }

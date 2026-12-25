@@ -702,17 +702,21 @@ func (s *server) parseOverlay(w http.ResponseWriter, r *http.Request) error {
 		}
 		o.Categories[i].Target = &model.Target{Kind: model.ToLine, Line: cfg.Lines[at].ID}
 	}
-	s.renameSections(&o, cfg)
+	s.renameSections(&o, cfg, r.URL.Query().Get("layer"))
 	slices.Sort(unknown)
 	reply(w, http.StatusOK, map[string]any{"overlay": o, "unknownLines": slices.Compact(unknown)})
 	return nil
 }
 
 // renameSections gives added sections new identifiers when theirs are taken,
-// for example because an exported layer is imported again.
-func (s *server) renameSections(o *model.Overlay, cfg model.Config) {
+// for example because an exported layer is imported again. The document may be
+// meant to replace a layer, whose identifiers are then free.
+func (s *server) renameSections(o *model.Overlay, cfg model.Config, replaces string) {
 	taken := map[string]bool{}
 	for _, l := range cfg.Layers {
+		if l.ID == replaces {
+			continue
+		}
 		for _, sec := range l.Overlay.Sections {
 			taken[sec.ID] = taken[sec.ID] || sec.Op == model.OpAdd
 		}
