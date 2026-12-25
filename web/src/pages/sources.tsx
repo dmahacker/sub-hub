@@ -1,36 +1,39 @@
 import { ChevronRight, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import { api, changeDraft, refresh, useAction, useDraft, useSourceDetail, useSources } from '../lib/data'
+import { useAction, useDraft, useSourceDetail, useSources } from '../lib/data'
 import { ago, fullTime, interval, plain, REGIONS, traffic } from '../lib/format'
 import { toast, toastAfterDialog } from '../lib/toast'
 import type { Source } from '../lib/types'
-import { Button, Checkbox, Choices, Dot, Empty, Field, FormDialog, IconButton, Loading, More, Notice, PageHeader, SelectField, TextField } from '../ui'
+import { Button, Checkbox, Choices, Empty, Field, FormDialog, IconButton, Loading, More, Notice, PageHeader, SelectField, TextField } from '../ui'
+import { AddNodesDialog, call, LinePicker, NodeRow, putInLines, UsedBy } from './nodes'
 
 const defaultExclude = ['剩余流量', '到期', '过期', '官网', '套餐', '重置', 'Expire']
 const intervals = [0, 1, 6, 12, 24, 72, 168]
 
-/** Calls the server and reloads afterwards, also on failure: the server records why. */
-async function call(method: string, path: string, body?: unknown) {
-  try {
-    return await api<Source>(method, path, body)
-  } finally {
-    refresh()
-  }
-}
-
 export function SourcesPage() {
   const sources = useSources()
-  const [adding, setAdding] = useState(false)
-  const add = <Button kind="primary" onClick={() => setAdding(true)}><Plus size={16} aria-hidden />添加机场</Button>
+  const [adding, setAdding] = useState<'source' | 'node' | null>(null)
+  const add = (
+    <span className="inline">
+      <Button kind="primary" onClick={() => setAdding('source')}><Plus size={16} aria-hidden />添加机场</Button>
+      <Button onClick={() => setAdding('node')}><Plus size={16} aria-hidden />添加节点</Button>
+    </span>
+  )
+  const providers = sources.data?.filter((s) => !s.kind) ?? []
+  const own = sources.data?.filter((s) => s.kind === 'node') ?? []
   return (
     <>
-      <PageHeader title="机场" actions={sources.data?.length ? add : undefined}>
-        节点保存在这里。设备更新订阅时不会去连机场，只有点“更新”或到了定时才会。
+      <PageHeader title="节点" actions={sources.data?.length ? add : undefined}>
+        机场的订阅，和你自己的节点。设备更新订阅时不会去连机场，只有点“更新”或到了定时才会。
       </PageHeader>
       {!sources.data ? <Loading error={sources.error} retry={() => void sources.refetch()} />
-        : sources.data.length ? <div className="list">{sources.data.map((s) => <SourceItem key={s.id} s={s} />)}</div>
-          : <Empty title="还没有机场" action={add}>填机场的订阅链接，或直接粘贴节点。</Empty>}
-      {adding && <SourceDialog onClose={() => setAdding(false)} />}
+        : !sources.data.length && <Empty title="还没有节点" action={add}>有订阅链接的，添加机场。自己搭的或单独拿到的，添加节点。</Empty>}
+      <div className="stack" style={{ gap: 28 }}>
+        {providers.length > 0 && <section><h2 className="list-title">机场</h2><div className="list">{providers.map((s) => <SourceItem key={s.id} s={s} />)}</div></section>}
+        {own.length > 0 && <section><h2 className="list-title">自己的节点</h2><div className="list">{own.map((s) => <NodeRow key={s.id} s={s} />)}</div></section>}
+      </div>
+      {adding === 'source' && <SourceDialog onClose={() => setAdding(null)} />}
+      {adding === 'node' && <AddNodesDialog onClose={() => setAdding(null)} />}
     </>
   )
 }
@@ -54,12 +57,9 @@ function SourceItem({ s }: { s: Source }) {
         </IconButton>
         <div>
           <div className="title">{s.name}{!s.enabled && <span className="tag">已停用</span>}</div>
-          <div className="sub">{!s.url ? '粘贴的节点' : s.intervalHours ? `${interval(s.intervalHours)}自动更新` : '手动更新'}</div>
+          <div className="sub">{!s.url ? '粘贴的内容' : s.intervalHours ? `${interval(s.intervalHours)}自动更新` : '手动更新'}</div>
         </div>
-        <div className="used small">
-          {lines?.map((l) => <span key={l.id}><Dot color={l.color} />{l.name}</span>)}
-          {lines?.length === 0 && <span className="muted">还没加进线路</span>}
-        </div>
+        <UsedBy lines={lines} />
         <div className="number">{s.nodes} 个</div>
         <div className="number when" title={fullTime(s.lastSuccess)}>
           {ago(s.lastSuccess)}<div className="sub">上次成功更新</div>
@@ -70,7 +70,7 @@ function SourceItem({ s }: { s: Source }) {
         </div>
         <div className="actions buttons">
           {s.url && <Button busy={busy} onClick={() => void update()}>{!busy && <RefreshCw size={14} aria-hidden />}更新</Button>}
-          {!s.url && <Button onClick={() => setDialog('import')}>粘贴节点</Button>}
+          {!s.url && <Button onClick={() => setDialog('import')}>重新粘贴</Button>}
           <IconButton label={`编辑 ${s.name}`} onClick={() => setDialog('edit')}><Pencil size={16} /></IconButton>
         </div>
       </div>
@@ -170,13 +170,12 @@ function SourceDialog({ source, onClose }: { source?: Source; onClose: () => voi
   const set = (change: Partial<typeof f>) => setF({ ...f, ...change })
   const [pasted, setPasted] = useState(false)
   const [text, setText] = useState('')
-  const all = draft.data?.config.lines ?? []
   const [lines, setLines] = useState<string[]>([])
   const [submit] = useAction(async () => {
     const body = { ...f, url: pasted ? '' : f.url, exclude: f.exclude.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean) }
     const saved = await call(source ? 'PUT' : 'POST', source ? `/sources/${source.id}` : '/sources', body)
     if (source) return
-    if (lines.length) await changeDraft((c) => ({ ...c, lines: c.lines.map((l) => (lines.includes(l.id) ? { ...l, sources: [...(l.sources ?? []), saved.id] } : l)) }))
+    await putInLines([saved.id], lines)
     try {
       if (pasted) await call('POST', `/sources/${saved.id}/import`, text)
       else if (saved.url) await call('POST', `/sources/${saved.id}/refresh`)
@@ -197,23 +196,15 @@ function SourceDialog({ source, onClose }: { source?: Source; onClose: () => voi
     <FormDialog title={source ? `编辑 ${source.name}` : '添加机场'} submit={source ? '保存' : '添加'} onClose={onClose} onSubmit={submit} disabled={!source && (pasted ? !text.trim() : !f.url.trim())}
       extra={source && <Button kind="danger" onClick={() => setRemoving(true)}>删除</Button>}>
       <TextField label="名称" value={f.name} required autoFocus onChange={(name) => set(prefixTouched ? { name } : { name, prefix: name.replaceAll('|', '') })} />
-      {!source && <Choices label="节点从哪里来" value={pasted ? 'text' : 'url'} onChange={(v) => setPasted(v === 'text')} options={[{ value: 'url', label: '订阅链接' }, { value: 'text', label: '直接粘贴节点' }]} />}
-      {pasted ? <Field label="节点" hint="可以是 Clash 配置，也可以是每行一个的节点链接。">{(id) => <textarea id={id} className="input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />}</Field> : (source?.url || !source) && (
+      {!source && <Choices label="节点从哪里来" value={pasted ? 'text' : 'url'} onChange={(v) => setPasted(v === 'text')} options={[{ value: 'url', label: '订阅链接' }, { value: 'text', label: '粘贴订阅内容' }]} />}
+      {pasted ? <Field label="订阅内容" hint="服务器打不开机场链接时用。在能打开的地方打开链接，把内容复制过来。">{(id) => <textarea id={id} className="input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />}</Field> : (source?.url || !source) && (
         <>
           <TextField label="订阅链接" type="url" value={f.url} onChange={(url) => set({ url })} placeholder="https://" />
           <SelectField label="自动更新" value={String(f.intervalHours)} options={options} onChange={(v) => set({ intervalHours: Number(v) })}
             hint="需要先在机场网站打开开关才能更新的，选“仅手动”。" />
         </>
       )}
-      {!source && all.length > 0 && (
-        <div className="field">
-          <span className="label">加进哪些线路</span>
-          <div className="choices">
-            {all.map((l) => <button key={l.id} type="button" className="choice" aria-pressed={lines.includes(l.id)} onClick={() => setLines(lines.includes(l.id) ? lines.filter((x) => x !== l.id) : [...lines, l.id])}><Dot color={l.color} />{l.name}</button>)}
-          </div>
-          <p className="hint">可以多选，之后也能在线路页改。</p>
-        </div>
-      )}
+      {!source && <LinePicker value={lines} onChange={setLines} />}
       <More open={!!source && (!source.enabled || !!source.userAgent || source.useProxy)}>
         <TextField label="节点名前缀" value={f.prefix} required onChange={(prefix) => { setPrefixTouched(true); set({ prefix }) }} hint={`用来区分不同机场的节点，显示为“${f.prefix || '前缀'} | 香港 01”。`} />
         <TextField label="不要这些节点" value={f.exclude} onChange={(exclude) => set({ exclude })} hint="名称包含这些词的节点不会使用，用逗号分隔。" />

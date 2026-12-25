@@ -121,6 +121,9 @@ func (s *Service) proxy(use bool) (string, error) {
 
 // SaveSource checks and stores a source, then updates the outputs from cache.
 func (s *Service) SaveSource(ctx context.Context, src store.Source) error {
+	if src.Kind != "" { // see SaveNode
+		return store.ErrNotFound
+	}
 	src.URL = strings.TrimSpace(src.URL)
 	if src.ID == "" {
 		return errors.New("机场缺少标识")
@@ -148,7 +151,7 @@ func (s *Service) SaveSource(ctx context.Context, src store.Source) error {
 	}
 	for _, other := range all {
 		if other.ID != src.ID && other.Name == src.Name {
-			return errors.New("已有同名的机场")
+			return errors.New("已有同名的机场或节点")
 		}
 	}
 	if err := s.st.SaveSource(src); err != nil {
@@ -219,6 +222,9 @@ func (s *Service) ImportSource(ctx context.Context, id string, body []byte) erro
 		src, err := s.st.Source(id)
 		if err != nil {
 			return err
+		}
+		if src.Kind != "" {
+			return store.ErrNotFound
 		}
 		if len(body) > fetch.DefaultMaxBytes {
 			return errors.New("内容过大")
@@ -302,7 +308,11 @@ func (s *Service) sourceNodes(src store.Source) (parsedNodes, error) {
 		if err != nil {
 			return p, err
 		}
-		if p.nodes, p.skipped, err = core.ParseSubscription(raw); err != nil {
+		parse := core.ParseSubscription
+		if src.Kind == store.KindNode {
+			parse = core.ParseNodes
+		}
+		if p.nodes, p.skipped, err = parse(raw); err != nil {
 			return p, fmt.Errorf("机场“%s”的缓存无法读取：%w", src.Name, err)
 		}
 		s.parsedMu.Lock()
@@ -312,15 +322,21 @@ func (s *Service) sourceNodes(src store.Source) (parsedNodes, error) {
 		s.parsed[src.Current] = p
 		s.parsedMu.Unlock()
 	}
+	if src.Kind == store.KindNode {
+		n := p.nodes[0].With("name", src.Name)
+		n.Name = src.Name
+		return parsedNodes{nodes: []core.Node{n}}, nil
+	}
 	nodes, dropped := lines.Rename(src.Prefix, p.nodes, src.Exclude)
 	return parsedNodes{nodes, append(append([]core.Skipped{}, p.skipped...), dropped...)}, nil
 }
 
-// NodeInfo describes a node without its parameters.
+// NodeInfo describes a node without its credentials.
 type NodeInfo struct {
 	Name   string `json:"name"`
 	Type   string `json:"type"`
 	Region string `json:"region"`
+	Server string `json:"server"`
 }
 
 type SourceDetail struct {
@@ -340,11 +356,7 @@ func (s *Service) SourceDetail(id string) (SourceDetail, error) {
 		return d, err
 	}
 	for _, n := range p.nodes {
-		info := NodeInfo{Name: n.Name, Region: lines.Region(lines.Original(n.Name))}
-		if v := core.MapGet(n.Raw, "type"); v != nil {
-			info.Type = v.Value
-		}
-		d.Nodes = append(d.Nodes, info)
+		d.Nodes = append(d.Nodes, nodeInfo(n))
 	}
 	d.Skipped = append(d.Skipped, p.skipped...)
 	d.Snapshots, err = s.st.Snapshots(id)

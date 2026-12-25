@@ -10,7 +10,7 @@ import { routeOf } from './overview'
 
 const modeHints: Record<LineMode, string> = {
   auto: '自动用最快的节点。',
-  fallback: '先用排在前面的机场，它整个连不上时才换下一个。',
+  fallback: '先用排在前面的机场或节点，它整个连不上时才换下一个。',
   manual: '在客户端里自己选节点，不会自动换。适合要求固定登录地点的服务。',
 }
 
@@ -27,7 +27,7 @@ export function LinesPage() {
   const add = <Button kind="primary" onClick={create}><Plus size={16} aria-hidden />新建线路</Button>
   return (
     <>
-      <PageHeader title="线路" actions={c.lines.length ? add : undefined}>把机场组合成线路，再在流量页决定什么走哪条。</PageHeader>
+      <PageHeader title="线路" actions={c.lines.length ? add : undefined}>把机场和节点组合成线路，再在流量页决定什么走哪条。</PageHeader>
       {c.lines.length ? (
         <div className="list">
           {c.lines.map((l) => <LineRow key={l.id} l={l} all={sources.data} onEdit={() => setEditing(l)} />)}
@@ -49,7 +49,7 @@ function LineRow({ l, all, onEdit }: { l: Line; all: Source[]; onEdit: () => voi
         <Badge name={l.name} color={l.color} />
         <div className="title">{l.name}</div>
         <div className="from">
-          {names.length ? names.join(l.mode === 'fallback' ? ' → ' : '、') : <span className="warn-text">还没有机场</span>}
+          {names.length ? names.join(l.mode === 'fallback' ? ' → ' : '、') : <span className="warn-text">还没有机场或节点</span>}
           {filters.length > 0 && <div className="sub">{filters.join(' · ')}</div>}
         </div>
         <div className="mode muted">{MODES[l.mode]}</div>
@@ -85,7 +85,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
       extra={exists && <Button kind="danger" onClick={() => setRemoving(true)}>删除</Button>}>
       <TextField label="名称" value={l.name} required autoFocus onChange={(name) => set({ name })} placeholder="高质量" />
       <div className="field">
-        <span className="label">用哪些机场</span>
+        <span className="label">用哪些机场和节点</span>
         {all.length ? (
           <ul className="list">
             {ordered.map((s) => {
@@ -94,7 +94,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
                 <li key={s.id} className="item inline" style={{ minHeight: 40 }}>
                   <span className="grow">
                     <Checkbox checked={i >= 0} onChange={(on) => set({ sources: on ? [...chosen, s.id] : chosen.filter((id) => id !== s.id) })}>
-                      {s.name} <span className="muted">{s.nodes} 个节点{!s.enabled && '，已停用'}</span>
+                      {s.name} <span className="muted">{s.kind ? '自己的节点' : `${s.nodes} 个节点`}{!s.enabled && '，已停用'}</span>
                     </Checkbox>
                   </span>
                   {l.mode === 'fallback' && i >= 0 && chosen.length > 1 && (
@@ -107,7 +107,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
               )
             })}
           </ul>
-        ) : <p className="muted">还没有机场，请先到机场页添加。</p>}
+        ) : <p className="muted">还没有机场或节点，请先到节点页添加。</p>}
       </div>
       <Choices label="怎么选节点" value={l.mode} onChange={(mode) => set({ mode })} options={(Object.keys(MODES) as LineMode[]).map((mode) => ({ value: mode, label: MODES[mode] }))} hint={modeHints[l.mode]} />
       <div className="field">
@@ -118,7 +118,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
               onClick={() => set({ regions: regions.includes(code) ? regions.filter((r) => r !== code) : [...regions, code] })}>{name}</button>
           ))}
         </div>
-        <p className="hint">不选就是都用。</p>
+        <p className="hint">不选就是都用。只筛选机场的节点，自己的节点总会用上。</p>
       </div>
       <More open={!!line.include || !!line.exclude}>
         <div className="fields">

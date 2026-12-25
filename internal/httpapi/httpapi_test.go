@@ -500,3 +500,28 @@ func TestImportedSectionsGetNewIDs(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestOwnNodes(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	text := "- {name: Home, type: ss, server: h.example.com, port: 1, cipher: aes-128-gcm, password: nodesecret}\n- {name: Bad, type: nope}"
+	parsed := decode[service.ParsedNodes](t, e.want(200, e.do("POST", "/api/nodes/parse", map[string]any{"text": text})))
+	if len(parsed.Nodes) != 1 || parsed.Nodes[0].Server != "h.example.com" || len(parsed.Skipped) != 1 {
+		t.Fatalf("%+v", parsed)
+	}
+	ids := decode[map[string][]string](t, e.want(200, e.do("POST", "/api/nodes", map[string]any{"text": text, "names": []string{"家里"}})))["ids"]
+	list := e.want(200, e.do("GET", "/api/sources", nil)).Body.String()
+	if !strings.Contains(list, `"kind":"node"`) || !strings.Contains(list, "家里") || strings.Contains(list, "nodesecret") {
+		t.Fatal(list)
+	}
+	got := decode[map[string]string](t, e.want(200, e.do("GET", "/api/nodes/"+ids[0], nil)))["text"]
+	e.want(200, e.do("PUT", "/api/nodes/"+ids[0], map[string]any{"name": "新家", "text": got, "enabled": true}))
+	// A node is not a provider, whatever the request claims.
+	e.want(404, e.do("PUT", "/api/sources/"+ids[0], map[string]any{"name": "x", "prefix": "x", "kind": ""}))
+	e.want(404, e.do("POST", "/api/sources/"+ids[0]+"/import", "proxies: []"))
+	e.want(204, e.do("DELETE", "/api/sources/"+ids[0], nil))
+	e.want(404, e.do("GET", "/api/nodes/"+ids[0], nil))
+	if strings.Contains(e.log.String(), "nodesecret") {
+		t.Fatal("secret in log")
+	}
+}

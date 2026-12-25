@@ -59,6 +59,10 @@ func Region(name string) string {
 	return best
 }
 
+// Own tells the nodes of the user from those of a provider, which all have a
+// prefix. Their names must not contain Sep.
+func Own(name string) bool { return !strings.Contains(name, Sep) }
+
 // Original strips the source prefix added by Rename.
 func Original(name string) string {
 	if _, rest, ok := strings.Cut(name, Sep); ok {
@@ -142,7 +146,8 @@ type Group struct {
 }
 
 // Select returns the matching nodes per source, in the order of the line's
-// sources. Sources without a match are left out.
+// sources. Sources without a match are left out. The filters are for providers:
+// a node of the user was picked by itself and always stays.
 func Select(l model.Line, all map[string][]core.Node) ([]Group, error) {
 	compile := func(label, s string) (*regexp.Regexp, error) {
 		if s == "" {
@@ -166,6 +171,10 @@ func Select(l model.Line, all map[string][]core.Node) ([]Group, error) {
 	for _, src := range l.Sources {
 		g := Group{Source: src}
 		for _, n := range all[src] {
+			if Own(n.Name) {
+				g.Nodes = append(g.Nodes, n.Name)
+				continue
+			}
 			name := Original(n.Name)
 			if include != nil && !include.MatchString(name) ||
 				exclude != nil && exclude.MatchString(name) ||

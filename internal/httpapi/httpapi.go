@@ -3,8 +3,6 @@ package httpapi
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -73,6 +71,10 @@ func (s *server) routes() []struct {
 		{"POST /api/sources/{id}/import", s.importSource},
 		{"POST /api/sources/{id}/snapshots/{snapshot}", s.useSnapshot},
 		{"DELETE /api/sources/{id}/pending", s.dropPending},
+		{"POST /api/nodes/parse", s.parseNodes},
+		{"POST /api/nodes", s.addNodes},
+		{"GET /api/nodes/{id}", s.nodeText},
+		{"PUT /api/nodes/{id}", s.saveNode},
 		{"GET /api/draft", s.draft},
 		{"PUT /api/draft", s.saveDraft},
 		{"GET /api/published", s.published},
@@ -290,17 +292,22 @@ func (s *server) status(w http.ResponseWriter, _ *http.Request) error {
 
 type sourceView struct {
 	store.Source
-	Nodes       int             `json:"nodes"`
-	Current     int64           `json:"current"`
-	Pending     *store.Snapshot `json:"pending"`
-	UserInfo    string          `json:"userInfo"`
-	LastSuccess time.Time       `json:"lastSuccess"`
-	LastAttempt time.Time       `json:"lastAttempt"`
-	LastError   string          `json:"lastError"`
+	Node        *service.NodeInfo `json:"node,omitempty"` // for a node of the user
+	Nodes       int               `json:"nodes"`
+	Current     int64             `json:"current"`
+	Pending     *store.Snapshot   `json:"pending"`
+	UserInfo    string            `json:"userInfo"`
+	LastSuccess time.Time         `json:"lastSuccess"`
+	LastAttempt time.Time         `json:"lastAttempt"`
+	LastError   string            `json:"lastError"`
 }
 
 func (s *server) sourceView(src store.Source) (sourceView, error) {
 	v := sourceView{Source: src, Nodes: s.Service.NodeCount(src), Current: src.Current, LastSuccess: src.LastSuccess, LastAttempt: src.LastAttempt, LastError: src.LastError}
+	if src.Kind == store.KindNode {
+		info := s.Service.NodeInfo(src)
+		v.Node = &info
+	}
 	if v.Exclude == nil {
 		v.Exclude = []string{}
 	}
@@ -346,18 +353,12 @@ func (s *server) replySource(w http.ResponseWriter, id string) error {
 	return nil
 }
 
-func newID() string {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b) // never fails
-	return hex.EncodeToString(b)
-}
-
 func (s *server) createSource(w http.ResponseWriter, r *http.Request) error {
 	var src store.Source
 	if err := read(w, r, &src); err != nil {
 		return err
 	}
-	src.ID = newID()
+	src.ID, src.Kind = service.NewID(), ""
 	if err := s.Service.SaveSource(r.Context(), src); err != nil {
 		return err
 	}
@@ -370,10 +371,11 @@ func (s *server) updateSource(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	kind := src.Kind
 	if err := read(w, r, &src); err != nil {
 		return err
 	}
-	src.ID = id
+	src.ID, src.Kind = id, kind
 	if err := s.Service.SaveSource(r.Context(), src); err != nil {
 		return err
 	}
@@ -432,6 +434,62 @@ func (s *server) useSnapshot(w http.ResponseWriter, r *http.Request) error {
 func (s *server) dropPending(w http.ResponseWriter, r *http.Request) error {
 	id := chi.URLParam(r, "id")
 	if err := s.Service.DropPending(id); err != nil {
+		return err
+	}
+	return s.replySource(w, id)
+}
+
+type nodesBody struct {
+	Text  string   `json:"text"`
+	Names []string `json:"names"`
+}
+
+func (s *server) parseNodes(w http.ResponseWriter, r *http.Request) error {
+	var in nodesBody
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	out, err := s.Service.ParseNodes(in.Text)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *server) addNodes(w http.ResponseWriter, r *http.Request) error {
+	var in nodesBody
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	ids, err := s.Service.AddNodes(r.Context(), in.Text, in.Names)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, map[string]any{"ids": ids})
+	return nil
+}
+
+func (s *server) nodeText(w http.ResponseWriter, r *http.Request) error {
+	text, err := s.Service.NodeText(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, map[string]string{"text": text})
+	return nil
+}
+
+func (s *server) saveNode(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name    string `json:"name"`
+		Text    string `json:"text"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	id := chi.URLParam(r, "id")
+	if err := s.Service.SaveNode(r.Context(), id, in.Name, in.Text, in.Enabled); err != nil {
 		return err
 	}
 	return s.replySource(w, id)
@@ -757,7 +815,7 @@ func (s *server) renameSections(o *model.Overlay, cfg model.Config, replaces str
 	fresh := map[string]string{}
 	for _, sec := range o.Sections {
 		if sec.Op == model.OpAdd && taken[sec.ID] {
-			fresh[sec.ID] = "own:" + newID()
+			fresh[sec.ID] = "own:" + service.NewID()
 		}
 	}
 	rename := func(id *string) {

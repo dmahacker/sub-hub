@@ -16,7 +16,7 @@ export function OverviewPage() {
   if (!draft.data || !sources.data || !status.data) return <Loading error={draft.error ?? sources.error ?? status.error} />
   const c = draft.data.config
   const steps = [
-    { done: sources.data.some((s) => s.current), to: '/sources', label: '添加机场', hint: '填订阅链接，或直接粘贴节点' },
+    { done: sources.data.some((s) => s.current), to: '/sources', label: '添加节点', hint: '机场的订阅，或自己的节点' },
     { done: c.lines.length > 0, to: '/lines', label: '组合线路', hint: '比如“高质量”和“大流量”' },
     { done: !!c.base.url && !!c.defaultLine, to: '/traffic', label: '分配流量', hint: '选一份规则库，再决定每一类走哪条线路' },
     { done: c.devices.length > 0, to: '/devices', label: '添加设备', hint: '每台设备有一个固定的订阅链接' },
@@ -33,7 +33,7 @@ export function OverviewPage() {
           <header className="overview-head">
             <div className="grow">
               {ready ? <h1>线路图</h1> : <h2>线路图</h2>}
-              <p className="muted">{sources.data.length} 个机场，{nodes} 个节点，{c.lines.length} 条线路</p>
+              <p className="muted">{sources.data.filter((s) => !s.kind).length} 个机场，{nodes} 个节点，{c.lines.length} 条线路</p>
             </div>
             <MatchForm c={c} onMatch={setMatch} />
           </header>
@@ -169,16 +169,16 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
       <svg aria-hidden>
         {paths.map((p) => <path key={p.source + p.line} data-color={p.color} className={(hover ? hover !== p.source : dimmed(p.line)) ? 'dim' : ''} d={p.d} />)}
       </svg>
-      <ul className="origins" aria-label="机场">
+      <ul className="origins" aria-label="机场和节点">
         {sources.map((s) => (
           <li key={s.id} data-source={s.id} className={used(s.id).length ? '' : 'unused'} onMouseEnter={() => setHover(used(s.id).length ? s.id : '')} onMouseLeave={() => setHover('')}>
             <Link to="/sources" onFocus={() => setHover(used(s.id).length ? s.id : '')} onBlur={() => setHover('')}>{s.name}</Link>
             <span className={`small ${s.pending || s.lastError ? 'warn-text' : 'muted'}`}>
-              {!s.enabled ? '已停用' : s.pending ? '新内容待确认' : s.lastError ? '更新失败' : used(s.id).length ? `${s.nodes} 个节点` : '还没加进线路'}
+              {!s.enabled ? '已停用' : s.pending ? '新内容待确认' : s.lastError ? '更新失败' : used(s.id).length ? (s.kind ? '自己的节点' : `${s.nodes} 个节点`) : '还没加进线路'}
             </span>
           </li>
         ))}
-        {!sources.length && <li className="unused"><Link to="/sources">添加机场</Link></li>}
+        {!sources.length && <li className="unused"><Link to="/sources">添加节点</Link></li>}
       </ul>
       <div className="routes">
         {list.map((r) => (

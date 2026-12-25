@@ -42,8 +42,12 @@ export interface Config {
 export interface Draft { revision: number; config: Config }
 
 export interface Snapshot { id: number; at: string; nodes: number; userInfo: string; origin: 'fetch' | 'import' }
+export interface NodeInfo { name: string; type: string; region: string; server: string }
+export interface ParsedNodes { nodes: NodeInfo[]; skipped: { name: string; reason: string }[] }
 export interface Source {
   id: string
+  kind?: 'node' // one node of the user, described by `node`
+  node?: NodeInfo
   name: string
   prefix: string
   url: string
@@ -61,7 +65,7 @@ export interface Source {
   lastError: string
 }
 export interface SourceDetail {
-  nodes: { name: string; type: string; region: string }[]
+  nodes: NodeInfo[]
   skipped: { name: string; reason: string }[]
   snapshots: Snapshot[]
 }

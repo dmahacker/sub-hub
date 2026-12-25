@@ -85,7 +85,7 @@ function Tracks() {
 
 const pages = [
   { path: '/', label: '总览', icon: Map },
-  { path: '/sources', label: '机场', icon: CloudDownload },
+  { path: '/sources', label: '节点', icon: CloudDownload },
   { path: '/lines', label: '线路', icon: Waypoints },
   { path: '/traffic', label: '流量', icon: ListTree },
   { path: '/devices', label: '设备', icon: MonitorSmartphone },

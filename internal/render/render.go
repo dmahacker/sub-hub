@@ -159,9 +159,9 @@ func Build(in Input) (IR, []rules.Problem) {
 				}
 			}
 			if len(from) == 0 {
-				fail(object, "这条线路没有可用节点：还没有选择机场")
+				fail(object, "这条线路没有可用节点：还没有选择机场或节点")
 			} else {
-				fail(object, "这条线路没有可用节点，请检查机场（%s）和筛选条件", strings.Join(from, "、"))
+				fail(object, "这条线路没有可用节点，请检查 %s，以及线路的筛选条件", strings.Join(from, "、"))
 			}
 			continue
 		}
@@ -177,9 +177,13 @@ func Build(in Input) (IR, []rules.Problem) {
 				g.Members = append(g.Members, part.Nodes...)
 				continue
 			}
+			g.Kind = KindFallback
+			if len(part.Nodes) == 1 && lines.Own(part.Nodes[0]) {
+				g.Members = append(g.Members, part.Nodes[0])
+				continue
+			}
 			sub := Group{Name: l.Name + " · " + in.SourceNames[part.Source], Kind: KindFastest, Members: part.Nodes, Hidden: true}
 			hidden = append(hidden, sub)
-			g.Kind = KindFallback
 			g.Members = append(g.Members, sub.Name)
 		}
 		shown = append(shown, g)

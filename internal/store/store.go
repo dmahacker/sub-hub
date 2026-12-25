@@ -150,10 +150,14 @@ func changed(res sql.Result, err error) error {
 	return nil
 }
 
-// Source is a provider. The fields below Exclude are maintained by the cache
+// KindNode marks a source that is one node of the user, not a provider.
+const KindNode = "node"
+
+// Source is a provider or a node of the user. The fields below Exclude are maintained by the cache
 // methods and ignored by SaveSource.
 type Source struct {
 	ID            string   `json:"id"`
+	Kind          string   `json:"kind,omitempty"`
 	Name          string   `json:"name"`
 	Prefix        string   `json:"prefix"`
 	URL           string   `json:"url"`
