@@ -4,7 +4,7 @@ import { api, refresh, useAction, useDraft, useSourceDetail, useSources } from '
 import { ago, fullTime, interval, plain, REGIONS, traffic } from '../lib/format'
 import { toast, toastAfterDialog } from '../lib/toast'
 import type { Source } from '../lib/types'
-import { Button, Checkbox, Empty, Field, FormDialog, IconButton, Loading, Notice, PageHeader, SelectField, TextField } from '../ui'
+import { Button, Checkbox, Dot, Empty, Field, FormDialog, IconButton, Loading, Notice, PageHeader, SelectField, TextField } from '../ui'
 
 const defaultExclude = ['剩余流量', '到期', '过期', '官网', '套餐', '重置', 'Expire']
 const intervals = [0, 1, 6, 12, 24, 72, 168]
@@ -45,6 +45,7 @@ function SourceItem({ s }: { s: Source }) {
   const [use, using] = useAction((id: number) => call('POST', `/sources/${s.id}/snapshots/${id}`))
   const [drop, dropping] = useAction(() => call('DELETE', `/sources/${s.id}/pending`))
   const quota = traffic(s.userInfo)
+  const lines = useDraft().data?.config.lines.filter((l) => l.sources?.includes(s.id))
   return (
     <div className="item">
       <div className="row source">
@@ -54,6 +55,10 @@ function SourceItem({ s }: { s: Source }) {
         <div>
           <div className="title">{s.name}{!s.enabled && <span className="tag">已停用</span>}</div>
           <div className="sub">{s.url ? interval(s.intervalHours) : '粘贴导入'} · 前缀 {s.prefix}</div>
+        </div>
+        <div className="used small">
+          {lines?.map((l) => <span key={l.id}><Dot color={l.color} />{l.name}</span>)}
+          {lines?.length === 0 && <span className="muted">没有线路使用</span>}
         </div>
         <div className="number">{s.nodes} 个</div>
         <div className="number when" title={fullTime(s.lastSuccess)}>

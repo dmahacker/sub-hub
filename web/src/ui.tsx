@@ -60,6 +60,21 @@ export function Dot({ color }: { color?: string }) {
   return <span className="dot" data-color={color || 'slate'} aria-hidden />
 }
 
+/** The sign of a line: its first character on its colour. */
+export function Badge({ name, color }: { name: string; color: string }) {
+  return <span className="badge" data-color={color} aria-hidden>{[...name][0]}</span>
+}
+
+/** Several tracks becoming one. */
+export function Mark() {
+  return (
+    <svg className="mark" viewBox="0 0 32 24" width="32" height="24" aria-hidden>
+      <path data-color="sage" d="M0 3H9L16 12" /><path data-color="blue" d="M0 21H9L16 12" /><path data-color="clay" d="M0 12H16" />
+      <path className="out" d="M16 12H32" /><circle cx="17" cy="12" r="4.5" />
+    </svg>
+  )
+}
+
 export interface Option { value: string; label: string; color?: string; separated?: boolean }
 
 export function Select({ value, onChange, options, label, placeholder, disabled, title, id, className = '' }: {
@@ -182,6 +197,7 @@ export function Empty({ title, children, action }: { title: string; children?: R
       <h2>{title}</h2>
       {children && <p>{children}</p>}
       {action}
+      <div className="ghost" aria-hidden><i /><i /><i /><i /></div>
     </div>
   )
 }

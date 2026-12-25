@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react'
 import { signOut } from '../app'
 import { api, changeDraft, queries, refresh, useAction, useDraft, useGeo, useHistory, useSettings } from '../lib/data'
 import { ago, bytes, fullTime, hasTime } from '../lib/format'
-import { guideHidden, hideGuide } from '../lib/guide'
 import { toast } from '../lib/toast'
 import type { Config, GeoStatus, Settings, Version } from '../lib/types'
 import { Button, Checkbox, FormDialog, Loading, PageHeader, SelectField, TextField } from '../ui'
@@ -19,7 +18,6 @@ function Block({ title, hint, children }: { title: string; hint?: ReactNode; chi
 export function SettingsPage() {
   const draft = useDraft()
   const settings = useSettings()
-  const [guide, setGuide] = useState(guideHidden)
   if (!draft.data || !settings.data) return <Loading error={draft.error ?? settings.error} />
   const c = draft.data.config
   return (
@@ -41,7 +39,6 @@ export function SettingsPage() {
         <a className="button" href="/api/backup" download>下载备份</a>
       </Block>
       <Block title="其他">
-        {guide && <Button onClick={() => { hideGuide(false); setGuide(false); toast({ text: '引导会显示在来源页，完成所有步骤后自动消失' }) }}>重新显示引导</Button>}
         <Button onClick={() => void signOut()}>退出登录</Button>
       </Block>
     </>

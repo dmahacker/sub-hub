@@ -103,3 +103,5 @@ cd web && pnpm dev               # 前端，接口转发到 127.0.0.1:8080
 本项目链接了 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35（GPL-3.0）。分发本程序时需要遵守 GPL-3.0。
 
 `internal/rules/testdata/acl4ssr` 是 [ACL4SSR](https://github.com/ACL4SSR/ACL4SSR) 的原始文件，仅用于测试，许可见该目录下的 `LICENCE`。
+
+界面使用的 [Barlow](https://github.com/jpt/barlow) 字体随程序一起分发，许可为 SIL OFL 1.1。

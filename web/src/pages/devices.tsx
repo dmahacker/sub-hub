@@ -29,6 +29,16 @@ export function DevicesPage() {
   )
 }
 
+export function CopyLink({ id }: { id: string }) {
+  const link = useDeviceLink(id)
+  return (
+    <Button kind="quiet" disabled={!link.data} onClick={async () => {
+      const ok = await copyText(location.origin + link.data!.path)
+      toast(ok ? { text: '已复制订阅链接' } : { text: '没能复制，请到设备页手动选中链接', error: true })
+    }}><Copy size={14} aria-hidden />复制链接</Button>
+  )
+}
+
 function DeviceItem({ d, c, status, onEdit }: { d: Device; c: Config; status?: DeviceStatus; onEdit: () => void }) {
   const link = useDeviceLink(d.id)
   const url = link.data ? location.origin + link.data.path : ''
@@ -50,10 +60,7 @@ function DeviceItem({ d, c, status, onEdit }: { d: Device; c: Config; status?: D
       </div>
       <div className="link-box">
         <code className="grow truncate">{url || '…'}</code>
-        <Button kind="quiet" disabled={!url} onClick={async () => {
-          const ok = await copyText(url)
-          toast(ok ? { text: '已复制订阅链接' } : { text: '没能复制，请手动选中链接', error: true })
-        }}><Copy size={14} aria-hidden />复制</Button>
+        <CopyLink id={d.id} />
       </div>
       {!!status?.notes.length && (
         <details className="small muted">

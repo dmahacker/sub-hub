@@ -1,17 +1,17 @@
-import { Check, CloudDownload, ListTree, LogOut, MonitorSmartphone, Settings2, Waypoints, X } from 'lucide-react'
+import { CloudDownload, ListTree, LogOut, Map, MonitorSmartphone, Settings2, Waypoints } from 'lucide-react'
 import { useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
-import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, usePublished, useSources, useStatus, useSummary, useView } from './lib/data'
+import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, usePublished, useStatus, useSummary, useView } from './lib/data'
 import { ago, plain, sectionName } from './lib/format'
-import { guideHidden, hideGuide } from './lib/guide'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
 import { DevicesPage } from './pages/devices'
 import { LinesPage } from './pages/lines'
+import { OverviewPage } from './pages/overview'
 import { SettingsPage } from './pages/settings'
 import { SourcesPage } from './pages/sources'
 import { TrafficPage } from './pages/traffic'
-import { Button, Dialog, IconButton, Loading, Notice, TextField, Toaster } from './ui'
+import { Button, Dialog, IconButton, Loading, Mark, Notice, TextField, Toaster } from './ui'
 
 export function App() {
   const me = useMe()
@@ -42,6 +42,7 @@ function Login({ me }: { me: Me }) {
   }
   return (
     <main className="login">
+      <Tracks />
       <div>
         <h1>登录 sub-hub</h1>
         {me.insecure && <Notice kind="warn">当前连接没有加密，密码可能被中途截获。请改用 HTTPS 访问。</Notice>}
@@ -67,8 +68,23 @@ function Login({ me }: { me: Me }) {
   )
 }
 
+/** Tracks from many places meeting behind the form and leaving as one. */
+function Tracks() {
+  const lines = [['sage', -300], ['clay', -180], ['blue', -60], ['ochre', 60], ['mauve', 180], ['teal', 300]] as const
+  return (
+    <svg className="tracks" viewBox="-800 -450 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden>
+      {lines.map(([color, y], i) => {
+        const end = (i - 2.5) * 16
+        return <path key={color} data-color={color} d={`M-2000 ${y}H${-250 - Math.abs(y - end)}L-250 ${end}H0`} />
+      })}
+      <path className="out" d="M0 0H2000" />
+    </svg>
+  )
+}
+
 const pages = [
-  { path: '/', label: '来源', icon: CloudDownload },
+  { path: '/', label: '总览', icon: Map },
+  { path: '/sources', label: '来源', icon: CloudDownload },
   { path: '/lines', label: '线路', icon: Waypoints },
   { path: '/traffic', label: '流量', icon: ListTree },
   { path: '/devices', label: '设备', icon: MonitorSmartphone },
@@ -85,23 +101,26 @@ function Frame({ me }: { me: Me }) {
   const [logout] = useAction(signOut)
   return (
     <div className="app">
-      <nav className="nav" aria-label="主导航">
-        <div className="brand">sub-hub</div>
-        {pages.map(({ path, label, icon: Icon }) => (
-          <NavLink key={path} to={path} end={path === '/'}><Icon size={17} aria-hidden />{label}</NavLink>
-        ))}
-        <span className="spacer" />
-        <button type="button" onClick={() => void logout()}><LogOut size={17} aria-hidden />退出登录</button>
-      </nav>
+      <header className="top">
+        <div>
+          <Link className="brand" to="/" aria-label="sub-hub 首页"><Mark />sub-hub</Link>
+          <nav className="nav" aria-label="主导航">
+            {pages.map(({ path, label, icon: Icon }) => (
+              <NavLink key={path} to={path} end={path === '/'}><Icon size={18} aria-hidden /><span>{label}</span></NavLink>
+            ))}
+          </nav>
+          <IconButton className="leave" label="退出登录" onClick={() => void logout()}><LogOut size={17} /></IconButton>
+        </div>
+      </header>
       <main className="main">
         <div className="notices">
           {me.insecure && <Notice kind="warn">当前连接没有加密，请改用 HTTPS 访问。</Notice>}
           <FailedDevices />
           {home && <OpenProblems />}
         </div>
-        {home && <Guide />}
         <Routes>
-          <Route path="/" element={<SourcesPage />} />
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/sources" element={<SourcesPage />} />
           <Route path="/lines" element={<LinesPage />} />
           <Route path="/traffic" element={<TrafficPage />} />
           <Route path="/devices" element={<DevicesPage />} />
@@ -130,39 +149,6 @@ function OpenProblems() {
   const count = view.data?.problems.length ?? 0
   if (!draft.data?.config.base.url || !count) return null
   return <Notice kind="warn" action={<Link className="button" to="/traffic">去处理</Link>}>有 {count} 项规则改动需要处理。</Notice>
-}
-
-function Guide() {
-  const [hidden, setHidden] = useState(guideHidden)
-  const sources = useSources()
-  const draft = useDraft()
-  const status = useStatus()
-  if (hidden || !sources.data || !draft.data || !status.data) return null
-  const c = draft.data.config
-  const steps = [
-    { done: sources.data.some((s) => s.current), to: '/', label: '添加来源', hint: '填机场的订阅链接，或直接粘贴节点' },
-    { done: c.lines.length > 0, to: '/lines', label: '建线路', hint: '把机场组合成“高质量”“大流量”这样的线路' },
-    { done: !!c.base.url && !!c.defaultLine, to: '/traffic?tab=rules', label: '选基础规则', hint: '例如 ACL4SSR，再决定各类流量走哪条线路' },
-    { done: c.devices.length > 0, to: '/devices', label: '添加设备', hint: '每台设备有一个固定的订阅链接' },
-    { done: status.data.version > 0, to: '', label: '发布', hint: '点页面底部的“发布”，订阅链接就可以用了' },
-  ]
-  if (steps.every((s) => s.done)) return null
-  return (
-    <section className="guide" aria-label="开始使用">
-      <header>
-        <h2>开始使用</h2>
-        <IconButton label="隐藏引导，可在设置里重新打开" onClick={() => { hideGuide(true); setHidden(true) }}><X size={16} /></IconButton>
-      </header>
-      <ol>
-        {steps.map((s, i) => (
-          <li key={s.label} className={s.done ? 'done' : ''}>
-            <span className="step">{s.done ? <Check size={13} strokeWidth={3} aria-label="已完成" /> : i + 1}</span>
-            <span>{s.to ? <Link to={s.to}>{s.label}</Link> : <strong>{s.label}</strong>} <span className="muted small">{s.hint}</span></span>
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
 }
 
 function PublishBar() {

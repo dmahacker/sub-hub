@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { changeDraft, useDraft, usePreview, useSources } from '../lib/data'
 import { COLORS, MODES, newId, plain, REGIONS } from '../lib/format'
 import type { Line, LineMode, Source } from '../lib/types'
-import { Button, Checkbox, Dot, Empty, FormDialog, IconButton, Loading, PageHeader, TextField } from '../ui'
+import { Badge, Button, Checkbox, Dot, Empty, FormDialog, IconButton, Loading, PageHeader, TextField } from '../ui'
 
 const modeHints: Record<LineMode, string> = {
   auto: '在所有符合条件的节点里自动选最快的。',
@@ -43,7 +43,7 @@ function LineRow({ l, all, isDefault, onEdit }: { l: Line; all: Source[]; isDefa
   return (
     <div className="item">
       <div className="row line-row">
-        <Dot color={l.color} />
+        <Badge name={l.name} color={l.color} />
         <div className="title">{l.name}{isDefault && <span className="tag accent">默认</span>}</div>
         <div className="from">
           {names.length ? names.join(l.mode === 'fallback' ? ' → ' : '、') : <span className="warn-text">没有选择来源</span>}

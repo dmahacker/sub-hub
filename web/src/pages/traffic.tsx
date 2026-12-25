@@ -3,7 +3,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from '@dnd-kit/utilities'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronRight, GripVertical, Plus, Search, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { api, changeDraft, queries, refresh, useDraft, useView } from '../lib/data'
 import { layerName, newId, plain, sectionName, targetLabel } from '../lib/format'
@@ -131,7 +131,13 @@ function Problems({ v, c }: { v: View; c: Config }) {
 
 function Table({ v, e }: { v: View; e: Editing }) {
   const [selected, setSelected] = useState<string[]>([])
-  const [open, setOpen] = useState<string[]>([])
+  const [params] = useSearchParams()
+  const show = params.get('show') // a category to open, from the overview
+  const shownRow = show === v.final ? 'final' : v.sections.find((s) => s.category === show)?.id
+  const [open, setOpen] = useState<string[]>(shownRow ? [shownRow] : [])
+  useEffect(() => {
+    if (shownRow) document.getElementById(`row-${shownRow}`)?.scrollIntoView({ block: 'center' })
+  }, [])
   const [adding, setAdding] = useState(false)
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -241,7 +247,7 @@ function Row({ g, last, e, open, selected, onOpen, onSelect, onTarget, children 
   const value = encode(category.target)
   const options = targetOptions(e.c)
   return (
-    <div ref={setNodeRef} className={`item ${isDragging ? 'dragging' : ''}`} style={{ transform: CSS.Translate.toString(transform), transition }}>
+    <div ref={setNodeRef} id={`row-${g.id}`} data-color={targetLabel(category.target, e.c).color ?? category.target.kind} className={`item on-track ${isDragging ? 'dragging' : ''}`} style={{ transform: CSS.Translate.toString(transform), transition }}>
       <div className="traffic row">
         {last || fixed ? <span /> : (
           <button ref={setActivatorNodeRef} type="button" className="icon-button handle" {...attributes} {...listeners} aria-label={`拖动 ${name} 调整顺序`}><GripVertical size={16} /></button>
@@ -259,6 +265,7 @@ function Row({ g, last, e, open, selected, onOpen, onSelect, onTarget, children 
               onClick={() => void e.edit((c, layer) => restoreCategory(c, layer, category.name), `已还原 ${name} 的去向`)}>还原</button>}
           </div>
         </div>
+        <div className="files muted small truncate">{last ? '前面都没匹配到的流量' : [...new Set(g.sections.map((s) => sectionName(s.id, s.url)))].join('、')}</div>
         <div className="number">{last ? '' : `${count} 条`}</div>
         <div className="target">
           <Select label={`${name} 走哪里`} value={options.some((o) => o.value === value) ? value : ''} placeholder="线路不存在" options={options} disabled={e.readOnly || decided} onChange={onTarget}
@@ -429,7 +436,7 @@ function Skipped({ v }: { v: View }) {
   return <p className="hint" style={{ marginTop: 18 }}>有 {list.reduce((n, [, x]) => n + x, 0)} 条规则 mihomo 不支持，已跳过：{list.map(([type, n]) => `${type} ${n} 条`).join('，')}。</p>
 }
 
-function MatchForm({ e }: { e: Editing }) {
+export function MatchForm({ e, onMatch }: { e: Pick<Editing, 'c' | 'layers'>; onMatch?: (m?: Match) => void }) {
   const [host, setHost] = useState('')
   const [asked, setAsked] = useState('')
   // Under the key of the rules, so that it is asked again after every edit.
@@ -446,10 +453,11 @@ function MatchForm({ e }: { e: Editing }) {
   })
   const m = asked ? result.data : undefined
   const to = m && targetLabel(m.target, e.c)
+  useEffect(() => onMatch?.(result.error ? undefined : m), [m, result.error])
   return (
     <>
       <form className="field" onSubmit={(ev) => { ev.preventDefault(); setAsked(host.trim()) }}>
-        <label htmlFor="match">测试域名</label>
+        <label htmlFor="match">查一个域名走哪条线路</label>
         <div className="search">
           <input id="match" className="input" value={host} onChange={(ev) => setHost(ev.target.value)} placeholder="copilot.microsoft.com" spellCheck={false} autoCapitalize="off" />
           <IconButton type="submit" label="测试"><Search size={16} /></IconButton>
