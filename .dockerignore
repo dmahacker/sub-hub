@@ -1,0 +1,10 @@
+.git
+.worktree
+.superpowers
+private
+data
+bin
+docs
+**/node_modules
+web/dist
+*.db*
