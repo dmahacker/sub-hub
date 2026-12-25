@@ -1,0 +1,19 @@
+# worktrees and agent scratch
+.worktree/
+.superpowers/
+
+# personal data: never commit (migration overlay contains private domains)
+/private/
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# build output
+/bin/
+/dist/
+node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+*.tsbuildinfo
+.playwright-cli/
