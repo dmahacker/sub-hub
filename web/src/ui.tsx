@@ -104,7 +104,9 @@ function useDialogError(): string {
   const before = useRef(t?.id)
   const [error, setError] = useState('')
   useEffect(() => {
-    if (t && t.id !== before.current) setError(t.error ? t.text : '')
+    if (!t || t.id === before.current) return
+    setError(t.error ? t.text : '')
+    if (t.error) dismissToast() // shown here, so it must not reappear after closing
   }, [t])
   return error
 }
