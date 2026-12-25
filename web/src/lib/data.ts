@@ -67,6 +67,14 @@ export function refresh(...keys: string[]) {
 
 let queue: Promise<unknown> = Promise.resolve()
 
+/** Undoing restores a whole configuration, so it must not take later edits along. */
+function undo(revision: number, config: Config) {
+  void queue.then(() => {
+    if (queries.getQueryData<Draft>(['draft'])?.revision === revision) return void changeDraft(() => config)
+    toast({ text: '之后又有新的改动，没有撤销，以免把它们一起撤掉', error: true })
+  })
+}
+
 /** Saves an edit of the draft. Edits run one after another, each on top of the
  * latest state, and offer to undo when a message is given. */
 export function changeDraft(change: (c: Config) => Config, message?: string): Promise<boolean> {
@@ -79,7 +87,7 @@ export function changeDraft(change: (c: Config) => Config, message?: string): Pr
       const saved = await api<Draft>('PUT', '/draft', { revision: before.revision, config })
       queries.setQueryData(['draft'], saved)
       refresh('view', 'rules', 'status', 'summary', 'feeds', 'preview')
-      if (message) toast({ text: message, action: { label: '撤销', run: () => void changeDraft(() => before.config) } })
+      if (message) toast({ text: message, action: { label: '撤销', run: () => undo(saved.revision, before.config) } })
       return true
     } catch (e) {
       queries.setQueryData(['draft'], before)

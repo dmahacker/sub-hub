@@ -2,6 +2,9 @@ package core
 
 import (
 	"encoding/base64"
+	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -187,5 +190,50 @@ func TestAliasBombIsRejected(t *testing.T) {
 	b.WriteString("proxies:\n  - {name: x, type: ss, server: a, port: 1, cipher: aes-128-gcm, password: p, extra: *a9}\n")
 	if _, _, err := ParseSubscription([]byte(b.String())); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// A provider must not be able to put an unproxied exit into a line.
+func TestBuiltinOutboundsAreNotNodes(t *testing.T) {
+	nodes, skipped, err := ParseSubscription([]byte(`
+proxies:
+  - {name: good, type: ss, server: a.example.com, port: 1, cipher: aes-128-gcm, password: p}
+  - {name: a, type: direct}
+  - {name: b, type: dns}
+  - {name: c, type: reject}
+`))
+	if err != nil || names(nodes) != "good" || len(skipped) != 3 {
+		t.Fatalf("nodes=%q skipped=%v err=%v", names(nodes), skipped, err)
+	}
+}
+
+func TestDialerProxySpellings(t *testing.T) {
+	nodes, _, err := ParseSubscription([]byte("proxies:\n- {name: x, type: ss, server: a.example.com, port: 1, cipher: aes-128-gcm, password: p, Dialer_Proxy: y}\n"))
+	if err != nil || MapGet(nodes[0].Raw, "dialer-proxy") == nil {
+		t.Fatalf("%v %v", nodes, err)
+	}
+}
+
+func TestTooManyNodes(t *testing.T) {
+	big := "a: &a {name: x, type: ss, server: a.example.com, port: 1, cipher: aes-128-gcm, password: p}\nproxies:\n" + strings.Repeat("- *a\n", 200000)
+	if _, _, err := ParseSubscription([]byte(big)); err == nil {
+		t.Fatal("accepted")
+	}
+}
+
+// mihomo prints share links it cannot read, including their credentials.
+func TestNothingIsPrinted(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "print-check")
+	cmd.Stdout, cmd.Stderr = w, w
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if out, _ := io.ReadAll(r); len(out) > 0 {
+		t.Fatalf("printed: %s", out)
 	}
 }

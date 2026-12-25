@@ -41,26 +41,68 @@ export function addCategory(c: Config, layer: string, name: string, target: Targ
   return edit(c, layer, (o) => ({ ...o, categories: [...categories(o), { op: 'add', name, target }] }))
 }
 
-/** Drops this layer's target and disabling. A category added here stays. */
+/** Drops the target this layer chose. A category added here stays. */
 export function restoreCategory(c: Config, layer: string, name: string): Config {
-  return edit(c, layer, (o) => ({ ...o, categories: categories(o).filter((x) => x.name !== name || x.op === 'add') }))
+  return edit(c, layer, (o) => ({ ...o, categories: categories(o).filter((x) => x.name !== name || x.op !== 'set') }))
+}
+
+export function enableCategory(c: Config, layer: string, name: string): Config {
+  return edit(c, layer, (o) => ({ ...o, categories: categories(o).filter((x) => x.name !== name || x.op !== 'disable') }))
 }
 
 const refersTo = (s: SectionOp, ids: string[]) =>
   !ids.includes(s.id) && (ids.includes(s.before ?? '') || ids.includes(s.after ?? ''))
 
-export function disableCategory(c: Config, layer: string, name: string): Config {
+/** Rewrites the positions of this layer so that the sections in `order` end up
+ * in that order without relying on the sections in `without`. Sections this
+ * layer never moved are already in the right order among themselves; the others
+ * are placed one by one, each after the one that precedes it. */
+function arrange(o: Overlay, order: string[], without: string[]): Overlay {
+  const list = sections(o)
+  const kept = order.filter((id) => !without.includes(id))
+  const placed = new Set(list.filter((s) => s.op !== 'disable' && kept.includes(s.id)).map((s) => s.id))
+  const anchor = kept.find((id) => !placed.has(id))
+  const result: SectionOp[] = []
+  kept.forEach((id, i) => {
+    if (!placed.has(id)) return
+    const place: Place = i > 0 ? { after: kept[i - 1] } : anchor ? { before: anchor } : {}
+    const add = list.find((s) => s.op === 'add' && s.id === id)
+    if (add) result.push({ ...add, before: undefined, after: undefined, ...place })
+    else if (place.before || place.after) result.push({ op: 'move', id, ...place })
+  })
+  // What is not visible now, such as disabled sections, moves only itself.
+  const exists = (id: string) => !without.includes(id) || !id.startsWith('own:') || list.some((s) => s.op === 'add' && s.id === id)
+  const rest = list.filter((s) => s.op === 'disable' || !placed.has(s.id)).map((s) => {
+    const ref = s.before ?? s.after
+    if (!ref || exists(ref)) return s
+    const at = order.indexOf(ref)
+    const next = order.slice(at + 1).find((id) => !without.includes(id))
+    const previous = order.slice(0, Math.max(at, 0)).findLast((id) => !without.includes(id))
+    return { ...s, before: next, after: next ? undefined : previous }
+  })
+  return { ...o, sections: [...result, ...rest.filter((s) => s.op !== 'move' || s.before || s.after)] }
+}
+
+/** Deletes sections this layer added, with everything about them. */
+function deleteOwn(o: Overlay, ids: string[], order: string[]): Overlay {
+  const next: Overlay = {
+    ...o,
+    sections: sections(o).filter((s) => !ids.includes(s.id)),
+    rules: rules(o).filter((r) => !ids.includes(r.section)),
+  }
+  return sections(next).some((s) => refersTo(s, ids)) ? arrange(next, order, ids) : next
+}
+
+const isOwnCategory = (o: Overlay, name: string) => categories(o).some((x) => x.op === 'add' && x.name === name)
+const ownSections = (o: Overlay, category: string) => sections(o).filter((s) => s.op === 'add' && s.category === category)
+
+/** Deletes a category added here. Others are only hidden: all changes to them
+ * are kept and return with enableCategory. `order` lists the visible sections. */
+export function disableCategory(c: Config, layer: string, name: string, order: string[] = []): Config {
   return edit(c, layer, (o) => {
-    const own = categories(o).some((x) => x.op === 'add' && x.name === name)
-    const ids = sections(o).filter((s) => s.op === 'add' && s.category === name).map((s) => s.id)
-    if (own && !sections(o).some((s) => refersTo(s, ids))) {
-      return {
-        categories: categories(o).filter((x) => x.name !== name),
-        sections: sections(o).filter((s) => !ids.includes(s.id)),
-        rules: rules(o).filter((r) => !ids.includes(r.section)),
-      }
-    }
-    return { ...o, categories: [...categories(o).filter((x) => x.name !== name || x.op === 'add'), { op: 'disable', name }] }
+    if (!isOwnCategory(o, name)) return { ...o, categories: [...categories(o), { op: 'disable', name }] }
+    const next = deleteOwn(o, ownSections(o, name).map((s) => s.id), order)
+    return { ...next, categories: categories(o).filter((x) => x.name !== name), rules: rules(next) }
   })
 }
 
@@ -68,18 +110,20 @@ export function addSection(c: Config, layer: string, s: Omit<SectionOp, 'op'>): 
   return edit(c, layer, (o) => ({ ...o, sections: [...sections(o), { op: 'add', ...s }] }))
 }
 
-export function disableSection(c: Config, layer: string, id: string): Config {
+/** Like disableCategory, for a section. */
+export function disableSection(c: Config, layer: string, id: string, order: string[] = []): Config {
   return edit(c, layer, (o) => {
-    const own = sections(o).some((s) => s.op === 'add' && s.id === id)
-    // Others may be positioned by it, so it has to exist until they are placed.
-    const needed = sections(o).some((s) => refersTo(s, [id]))
-    const rest = sections(o).filter((s) => s.id !== id || (needed && s.op !== 'disable'))
-    return {
-      ...o,
-      sections: own && !needed ? rest : [...rest, { op: 'disable', id }],
-      rules: rules(o).filter((r) => r.section !== id),
-    }
+    const own = sections(o).find((s) => s.op === 'add' && s.id === id)
+    if (!own) return { ...o, sections: [...sections(o), { op: 'disable', id }] }
+    const next = deleteOwn(o, [id], order)
+    const category = own.category ?? ''
+    if (!isOwnCategory(o, category) || ownSections(next, category).length) return next
+    return { ...next, categories: categories(o).filter((x) => x.name !== category) } // it would be empty
   })
+}
+
+export function enableSection(c: Config, layer: string, id: string): Config {
+  return edit(c, layer, (o) => ({ ...o, sections: sections(o).filter((s) => s.id !== id || s.op !== 'disable') }))
 }
 
 /** Moves consecutive sections together, keeping their order. */
@@ -94,13 +138,14 @@ export function moveSections(c: Config, layer: string, ids: string[], place: Pla
 
 export const moveSection = (c: Config, layer: string, id: string, place: Place) => moveSections(c, layer, [id], place)
 
-/** Drops this layer's changes to a section. A section added here stays. */
-export function restoreSection(c: Config, layer: string, id: string): Config {
-  return edit(c, layer, (o) => ({
-    ...o,
-    sections: sections(o).filter((s) => s.id !== id || s.op === 'add'),
-    rules: rules(o).filter((r) => r.section !== id),
-  }))
+/** Drops this layer's changes to a section without disturbing the order of the
+ * others. A section added here stays. */
+export function restoreSection(c: Config, layer: string, id: string, order: string[] = []): Config {
+  return edit(c, layer, (o) => {
+    const next = { ...o, sections: sections(o).filter((s) => s.id !== id || s.op !== 'move'), rules: rules(o).filter((r) => r.section !== id) }
+    const moved = next.sections.length < sections(o).length
+    return moved && next.sections.some((s) => refersTo(s, [id])) ? arrange(next, order, [id]) : next
+  })
 }
 
 const ownList = (o: Overlay, id: string) => sections(o).find((s) => s.op === 'add' && s.id === id && !s.url)
@@ -124,13 +169,13 @@ export function addRule(c: Config, layer: string, section: string, rule: string,
   })
 }
 
-export function removeRule(c: Config, layer: string, section: string, rule: string): Config {
+export function removeRule(c: Config, layer: string, section: string, rule: string, order: string[] = []): Config {
   const key = ruleKey(rule)
   const current = c.layers.find((l) => l.id === layer)?.overlay ?? {}
   const own = ownList(current, section)
   if (own) {
     const rest = (own.rules ?? []).filter((r) => ruleKey(r) !== key)
-    return rest.length ? edit(c, layer, (o) => setOwnList(o, section, rest)) : disableSection(c, layer, section)
+    return rest.length ? edit(c, layer, (o) => setOwnList(o, section, rest)) : disableSection(c, layer, section, order)
   }
   return edit(c, layer, (o) => {
     const same = (r: RuleOp) => r.section === section && ruleKey(r.rule) === key
@@ -140,31 +185,19 @@ export function removeRule(c: Config, layer: string, section: string, rule: stri
   })
 }
 
-/** Removes the change behind a non-blocking problem. `exists` tells whether the
- * object is still part of the result; if not, every change to it is obsolete. */
-export function dropStale(c: Config, p: Problem, exists: boolean): Config {
-  if (!p.layer) return c
-  const quoted = (rule: string) => p.message.includes(`“${rule}”`)
-  return edit(c, p.layer, (o) => {
-    if (!exists) {
-      return {
-        categories: categories(o).filter((x) => x.name !== p.object),
-        sections: sections(o).filter((s) => s.id !== p.object),
-        rules: rules(o).filter((r) => r.section !== p.object),
-      }
-    }
-    if (rules(o).some((r) => r.section === p.object && quoted(r.rule))) {
-      return { ...o, rules: rules(o).filter((r) => r.section !== p.object || !quoted(r.rule)) }
-    }
-    const own = sections(o).find((s) => s.op === 'add' && s.id === p.object)
-    if (own?.rules?.some(quoted)) return setOwnList(o, p.object, own.rules.filter((r) => !quoted(r)))
-    return {
-      ...o,
-      categories: categories(o).filter((x) => x.name !== p.object || x.op !== 'disable'),
-      sections: sections(o)
-        .filter((s) => s.id !== p.object || s.op === 'add')
-        .map((s) => (s.id === p.object ? { ...s, before: undefined, after: undefined } : s)),
-    }
+/** Resolves a problem that the server traced back to one change of a layer. */
+export function dropStale(c: Config, layer: string, p: Problem): Config {
+  const change = p.change
+  if (!change) return c
+  return edit(c, layer, (o) => {
+    const at = change.index
+    if (change.list === 'categories') return categories(o)[at]?.name === p.object ? { ...o, categories: categories(o).toSpliced(at, 1) } : o
+    if (change.list === 'rules') return rules(o)[at]?.section === p.object ? { ...o, rules: rules(o).toSpliced(at, 1) } : o
+    const s = sections(o)[at]
+    if (s?.id !== p.object) return o
+    if (change.fix === 'place') return { ...o, sections: sections(o).with(at, { ...s, before: undefined, after: undefined }) }
+    const left = change.fix === 'rule' ? s.rules?.filter((r) => r !== change.rule) : undefined
+    return { ...o, sections: left?.length || (left && s.url) ? sections(o).with(at, { ...s, rules: left }) : sections(o).toSpliced(at, 1) }
   })
 }
 

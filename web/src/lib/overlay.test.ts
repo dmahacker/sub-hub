@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Config, Overlay } from './types'
 import {
-  addCategory, addRule, addSection, changeCount, disableCategory, disableSection, dropStale, moveSection, moveSections,
+  addCategory, addRule, addSection, changeCount, disableCategory, disableSection, dropStale, enableCategory, enableSection, moveSection, moveSections,
   removeRule, restoreCategory, restoreSection, setTargets,
 } from './overlay'
 
@@ -48,7 +48,17 @@ describe('disabling', () => {
   it('hides a category from below and can bring it back', () => {
     const c = disableCategory(config(), 'mine', 'Ads')
     expect(mine(c).categories).toEqual([{ op: 'disable', name: 'Ads' }])
-    expect(mine(restoreCategory(c, 'mine', 'Ads')).categories).toEqual([])
+    expect(mine(enableCategory(c, 'mine', 'Ads')).categories).toEqual([])
+  })
+  it('keeps the changes to what is disabled', () => {
+    let c = addRule(config(), 'mine', 'a', 'DOMAIN,x.example', 'end')
+    c = moveSection(c, 'mine', 'a', { before: 'b' })
+    expect(enableSection(disableSection(c, 'mine', 'a'), 'mine', 'a')).toEqual(c)
+  })
+  it('removes an own category together with its last section', () => {
+    let c = addCategory(config(), 'mine', 'Crypto', { kind: 'direct' })
+    c = addSection(c, 'mine', { id: 'own:1', category: 'Crypto', rules: ['DOMAIN,a.example'] })
+    expect(mine(removeRule(c, 'mine', 'own:1', 'DOMAIN,a.example'))).toEqual({ categories: [], sections: [], rules: [] })
   })
   it('removes an own category with everything in it', () => {
     let c = addCategory(config(), 'mine', 'Crypto', { kind: 'direct' })
@@ -113,26 +123,10 @@ describe('rules', () => {
   })
 })
 
-describe('obsolete changes', () => {
-  const problem = (object: string, message: string) => ({ layer: 'mine', object, message, blocking: false })
-  it('removes everything about an object that is gone', () => {
-    let c = setTargets(config(), 'mine', ['Gone', 'AI'], { kind: 'direct' })
-    c = addRule(c, 'mine', 'gone#1', 'DOMAIN,a.example', 'end')
-    c = dropStale(c, problem('Gone', '分类已不存在，改去向没有生效'), false)
-    c = dropStale(c, problem('gone#1', '规则段已不存在，规则“DOMAIN,a.example”的改动没有生效'), false)
-    expect(mine(c)).toEqual({ categories: [{ op: 'set', name: 'AI', target: { kind: 'direct' } }], sections: [], rules: [] })
-  })
-  it('removes only the rule that is mentioned', () => {
-    let c = removeRule(config(), 'mine', 'a', 'DOMAIN,x.example')
-    c = removeRule(c, 'mine', 'a', 'DOMAIN,y.example')
-    c = dropStale(c, problem('a', '规则“DOMAIN,x.example”已不存在，不需要再删除'), true)
-    expect(mine(c).rules).toEqual([{ op: 'remove', section: 'a', rule: 'DOMAIN,y.example' }])
-  })
-  it('forgets a lost position but keeps an own section', () => {
-    let c = addSection(config(), 'mine', { id: 'own:1', category: 'AI', rules: ['DOMAIN,a.example'], before: 'gone' })
-    c = dropStale(c, problem('own:1', '原来的参照位置已不存在，已放到兜底规则之前'), true)
-    expect(mine(c).sections).toEqual([{ op: 'add', id: 'own:1', category: 'AI', rules: ['DOMAIN,a.example'] }])
-  })
+it('leaves an obsolete change alone when the layer changed meanwhile', () => {
+  const c = setTargets(config(), 'mine', ['AI'], { kind: 'direct' })
+  const p = { layer: 'mine', object: 'Gone', message: '', blocking: false, change: { list: 'categories', index: 0, fix: 'remove' } } as const
+  expect(dropStale(c, 'mine', p)).toEqual(c)
 })
 
 it('counts changes between two configurations', () => {

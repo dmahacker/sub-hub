@@ -32,8 +32,10 @@ make build-all        # 同时编译 amd64 和 arm64
 ```sh
 docker build -t subhub .
 docker run --rm -it -v subhub:/data subhub set-password
-docker run -d --name subhub --restart unless-stopped -p 8080:8080 -v subhub:/data subhub
+docker run -d --name subhub --restart unless-stopped -p 127.0.0.1:8080:8080 -v subhub:/data subhub
 ```
+
+这样只有本机能访问，适合再接一个反向代理。只在家里局域网用时，把 `127.0.0.1:` 去掉即可。直接挂载宿主目录时，先把目录属主改成 1000。
 
 ## 放到公网
 
@@ -49,7 +51,7 @@ hub.example.com {
 ./bin/subhub serve -data ./data -trusted-proxies 127.0.0.1
 ```
 
-只有来自 `-trusted-proxies` 的 `X-Forwarded-For` 和 `X-Forwarded-Proto` 会被采用。不设置时，登录限制会把所有访问者当成同一个地址。
+只有来自 `-trusted-proxies` 的 `X-Forwarded-For` 和 `X-Forwarded-Proto` 会被采用。用 Docker 时，容器看到的是 Docker 网桥的地址，例如加上 `-e SUBHUB_TRUSTED_PROXIES=172.16.0.0/12`。不设置时，登录限制会把所有访问者当成同一个地址。
 
 ## 备份与恢复
 

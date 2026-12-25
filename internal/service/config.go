@@ -63,7 +63,6 @@ func (s *Service) SaveDraft(ctx context.Context, cfg model.Config, revision int6
 	if err := checkConfig(cfg); err != nil {
 		return 0, err
 	}
-	cfg.KnownCategories = old.KnownCategories
 	if cfg.Base.URL != old.Base.URL {
 		cfg.KnownCategories = nil
 	}

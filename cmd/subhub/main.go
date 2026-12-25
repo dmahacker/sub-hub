@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -79,6 +80,9 @@ func run(args []string) error {
 		}
 		if fs.NArg() != 1 {
 			return errors.New(strings.TrimSpace(usage))
+		}
+		if _, err := os.Stat(filepath.Join(*data, store.FileName)); err != nil {
+			return fmt.Errorf("在 %s 里没有找到数据库，请检查 -data", *data)
 		}
 		st, err := store.Open(*data)
 		if err != nil {

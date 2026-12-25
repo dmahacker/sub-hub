@@ -12,6 +12,10 @@ import (
 
 // The test binary doubles as the validator child process, as cmd/subhub does.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "print-check" {
+		_, _, _ = ParseSubscription([]byte("vless://11111111-1111-1111-1111-111111111111@a.example.com?type=ws#x\nvless://secret@a.example.com:443?type=ws&ed=x#y\n"))
+		os.Exit(0)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "validate" {
 		if err := ValidateMain(os.Stdin, os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -33,6 +33,11 @@ func Match(r Resolved, input string) MatchResult {
 		}
 	}
 	host, _, _ = strings.Cut(host, "/")
+	if ap, err := netip.ParseAddrPort(host); err == nil {
+		host = ap.Addr().String()
+	} else if name, _, ok := strings.Cut(host, ":"); ok && strings.Count(host, ":") == 1 {
+		host = name
+	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	addr, addrErr := netip.ParseAddr(strings.Trim(host, "[]"))
 	addr = addr.Unmap()

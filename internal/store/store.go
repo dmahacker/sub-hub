@@ -223,7 +223,9 @@ func (s *Store) DeleteSource(id string) error {
 	return changed(s.db.Exec(`DELETE FROM sources WHERE id = ?`, id))
 }
 
-func (s *Store) SourceFailed(id, reason string, at time.Time) error {
+// SourceAttempted records an update that did not change the cache. The reason is
+// empty when nothing went wrong.
+func (s *Store) SourceAttempted(id, reason string, at time.Time) error {
 	return changed(s.db.Exec(`UPDATE sources SET last_attempt = ?, last_error = ? WHERE id = ?`, unix(at), reason, id))
 }
 

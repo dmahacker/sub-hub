@@ -186,17 +186,27 @@ func (s *Service) refreshSource(ctx context.Context, id string) error {
 	if ua == "" {
 		ua = DefaultUserAgent
 	}
+	// Recorded first, so that a crash while updating cannot cause a retry loop.
+	if err := s.st.SourceAttempted(id, src.LastError, s.now()); err != nil {
+		return err
+	}
 	proxy, err := s.proxy(src.UseProxy)
 	var res fetch.Response
 	if err == nil {
 		res, err = fetch.Get(ctx, fetch.Request{URL: src.URL, UserAgent: ua, Proxy: proxy})
 	}
 	if err == nil {
+		link := src.URL
+		if src, err = s.st.Source(id); err == nil && src.URL != link {
+			err = errors.New("更新途中订阅链接被修改了，请再更新一次")
+		}
+	}
+	if err == nil {
 		err = s.accept(src, res.Body, res.Header.Get("Subscription-Userinfo"), "fetch")
 	}
 	if err != nil {
 		s.log.Warn("source update failed", "source", id, "reason", err)
-		return errors.Join(err, s.st.SourceFailed(id, err.Error(), s.now()))
+		return errors.Join(err, s.st.SourceAttempted(id, err.Error(), s.now()))
 	}
 	s.log.Info("source updated", "source", id)
 	return nil
@@ -244,11 +254,19 @@ func (s *Service) accept(src store.Source, body []byte, userinfo, origin string)
 		if bytes.Equal(raw, body) {
 			return s.st.SourceUnchanged(src.ID, userinfo, s.now())
 		}
-		before, err := s.sourceNodes(src)
+		// A cache that a newer version cannot read any more counts as missing.
+		if before, err := s.sourceNodes(src); err == nil {
+			use = len(kept)*2 >= len(before.nodes)
+		}
+	}
+	if !use && src.Pending != 0 {
+		raw, err := s.st.SnapshotRaw(src.Pending)
 		if err != nil {
 			return err
 		}
-		use = len(kept)*2 >= len(before.nodes)
+		if bytes.Equal(raw, body) {
+			return s.st.SourceAttempted(src.ID, "", s.now())
+		}
 	}
 	_, err = s.st.AddSnapshot(src.ID, store.Snapshot{At: s.now(), Nodes: len(kept), UserInfo: userinfo, Origin: origin, Raw: body}, use)
 	return err

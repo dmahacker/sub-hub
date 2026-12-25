@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"path"
 	"slices"
 
 	"subhub/internal/model"
@@ -47,7 +48,25 @@ type Problem struct {
 	Object   string `json:"object"`
 	Message  string `json:"message"`
 	Blocking bool   `json:"blocking"`
+
+	Change *Change `json:"change,omitempty"` // the layer's change behind it
 }
+
+const (
+	FixRemove = "remove" // drop the whole change
+	FixPlace  = "place"  // forget the lost position
+	FixRule   = "rule"   // drop one rule of an added section
+)
+
+// Change points at one entry of a layer's overlay and says how to resolve it.
+type Change struct {
+	List  string `json:"list"` // categories | sections | rules
+	Index int    `json:"index"`
+	Fix   string `json:"fix"`
+	Rule  string `json:"rule,omitempty"`
+}
+
+type staleFunc func(c Change, object, format string, args ...any)
 
 type Resolved struct {
 	Categories []Category     `json:"categories"`
@@ -125,16 +144,16 @@ func (r *resolver) section(id string) int {
 func (r *resolver) file(layer, id, url string) []Rule {
 	f, ok := r.in.Files[url]
 	if !ok {
-		r.Problems = append(r.Problems, Problem{Layer: layer, Object: id, Message: "规则文件还没有下载成功", Blocking: true})
+		r.Problems = append(r.Problems, Problem{Layer: layer, Object: id, Message: fmt.Sprintf("规则文件 %s 还没有下载成功，原因见“规则来源”", path.Base(url)), Blocking: true})
 	}
 	return slices.Clone(f.Rules)
 }
 
 func (r *resolver) apply(l Layer) {
-	stale := func(object, format string, args ...any) {
-		r.Problems = append(r.Problems, Problem{Layer: l.ID, Object: object, Message: fmt.Sprintf(format, args...)})
+	stale := func(c Change, object, format string, args ...any) {
+		r.Problems = append(r.Problems, Problem{Layer: l.ID, Object: object, Message: fmt.Sprintf(format, args...), Change: &c})
 	}
-	for _, op := range l.Overlay.Categories {
+	for i, op := range l.Overlay.Categories {
 		c := r.category(op.Name)
 		switch op.Op {
 		case model.OpDisable: // applied last, so positions can still refer to it
@@ -146,27 +165,42 @@ func (r *resolver) apply(l Layer) {
 			}
 		case model.OpSet:
 			if c == nil {
-				stale(op.Name, "分类已不存在，改去向没有生效")
+				stale(Change{List: "categories", Index: i, Fix: FixRemove}, op.Name, "分类已不存在，改去向没有生效")
 				continue
 			}
 		}
 		c.Target, c.TargetFrom = r.target(l, op), l.ID
 	}
-	for _, op := range l.Overlay.Sections {
-		r.applySection(l, op, stale)
+	for i, op := range l.Overlay.Sections {
+		if op.Op != model.OpDisable {
+			r.applySection(l, i, op, stale)
+		}
 	}
-	for _, op := range l.Overlay.Rules {
-		r.applyRule(l, op, stale)
+	for i, op := range l.Overlay.Rules {
+		r.applyRule(l, i, op, stale)
 	}
-	for _, op := range l.Overlay.Categories {
+	// Disabling comes last, so the layer's other changes to the same object stay
+	// valid and take effect again once it is enabled.
+	for i, op := range l.Overlay.Sections {
 		if op.Op != model.OpDisable {
 			continue
 		}
+		if at := r.section(op.ID); at >= 0 {
+			r.Sections = slices.Delete(r.Sections, at, at+1)
+		} else {
+			stale(Change{List: "sections", Index: i, Fix: FixRemove}, op.ID, "规则段已不存在，不需要再停用")
+		}
+	}
+	for i, op := range l.Overlay.Categories {
+		if op.Op != model.OpDisable {
+			continue
+		}
+		change := Change{List: "categories", Index: i, Fix: FixRemove}
 		switch {
 		case r.category(op.Name) == nil:
-			stale(op.Name, "分类已不存在，不需要再停用")
+			stale(change, op.Name, "分类已不存在，不需要再停用")
 		case op.Name == r.Final:
-			stale(op.Name, "兜底分类不能停用，只能改去向")
+			stale(change, op.Name, "兜底分类不能停用，只能改去向")
 		default:
 			r.Categories = slices.DeleteFunc(r.Categories, func(c Category) bool { return c.Name == op.Name })
 			r.Sections = slices.DeleteFunc(r.Sections, func(s Section) bool { return s.Category == op.Name })
@@ -196,15 +230,16 @@ func (r *resolver) target(l Layer, op model.CategoryOp) model.Target {
 	return t
 }
 
-func (r *resolver) applySection(l Layer, op model.SectionOp, stale func(string, string, ...any)) {
+func (r *resolver) applySection(l Layer, i int, op model.SectionOp, stale staleFunc) {
+	change := Change{List: "sections", Index: i, Fix: FixRemove}
 	at := r.section(op.ID)
 	if op.Op == model.OpAdd {
 		switch {
 		case at >= 0:
-			stale(op.ID, "已有相同标识的规则段，新增没有生效")
+			stale(change, op.ID, "已有相同标识的规则段，新增没有生效")
 			return
 		case r.category(op.Category) == nil:
-			stale(op.ID, "分类“%s”已不存在，新增的规则段没有生效", op.Category)
+			stale(change, op.ID, "分类“%s”已不存在，新增的规则段没有生效", op.Category)
 			return
 		}
 		s := Section{ID: op.ID, Category: op.Category, URL: op.URL, Origin: l.ID}
@@ -214,7 +249,7 @@ func (r *resolver) applySection(l Layer, op model.SectionOp, stale func(string, 
 		for _, text := range op.Rules {
 			rule, err := ParseRule(text)
 			if err != nil {
-				stale(op.ID, "规则“%s”没有生效：%s", text, err)
+				stale(Change{List: "sections", Index: i, Fix: FixRule, Rule: text}, op.ID, "规则“%s”没有生效：%s", text, err)
 				continue
 			}
 			s.Rules = append(s.Rules, rule)
@@ -224,7 +259,7 @@ func (r *resolver) applySection(l Layer, op model.SectionOp, stale func(string, 
 			if p, ok := r.position(op); ok {
 				pos = p
 			} else {
-				stale(op.ID, "原来的参照位置已不存在，已放到兜底规则之前")
+				stale(Change{List: "sections", Index: i, Fix: FixPlace}, op.ID, "原来的参照位置已不存在，已放到兜底规则之前")
 			}
 		}
 		r.Sections = slices.Insert(r.Sections, pos, s)
@@ -232,18 +267,14 @@ func (r *resolver) applySection(l Layer, op model.SectionOp, stale func(string, 
 	}
 
 	if at < 0 {
-		stale(op.ID, "规则段已不存在，改动没有生效")
-		return
-	}
-	if op.Op == model.OpDisable {
-		r.Sections = slices.Delete(r.Sections, at, at+1)
+		stale(change, op.ID, "规则段已不存在，改动没有生效")
 		return
 	}
 	if op.Before+op.After == op.ID {
 		return
 	}
 	if _, ok := r.position(op); !ok {
-		stale(op.ID, "要移动到的位置已不存在，保持在原位置")
+		stale(change, op.ID, "要移动到的位置已不存在，保持在原位置")
 		return
 	}
 	s := r.Sections[at]
@@ -262,23 +293,24 @@ func (r *resolver) position(op model.SectionOp) (int, bool) {
 	return at + 1, at >= 0
 }
 
-func (r *resolver) applyRule(l Layer, op model.RuleOp, stale func(string, string, ...any)) {
+func (r *resolver) applyRule(l Layer, i int, op model.RuleOp, stale staleFunc) {
+	change := Change{List: "rules", Index: i, Fix: FixRemove}
 	at := r.section(op.Section)
 	if at < 0 {
-		stale(op.Section, "规则段已不存在，规则“%s”的改动没有生效", op.Rule)
+		stale(change, op.Section, "规则段已不存在，规则“%s”的改动没有生效", op.Rule)
 		return
 	}
 	s := &r.Sections[at]
 	rule, err := ParseRule(op.Rule)
 	if err != nil {
-		stale(op.Section, "规则“%s”没有生效：%s", op.Rule, err)
+		stale(change, op.Section, "规则“%s”没有生效：%s", op.Rule, err)
 		return
 	}
 	if op.Op == model.OpRemove {
 		before := len(s.Rules)
 		s.Rules = slices.DeleteFunc(s.Rules, func(x Rule) bool { return x.Type == rule.Type && x.Value == rule.Value })
 		if len(s.Rules) == before {
-			stale(op.Section, "规则“%s”已不存在，不需要再删除", op.Rule)
+			stale(change, op.Section, "规则“%s”已不存在，不需要再删除", op.Rule)
 			return
 		}
 	} else {

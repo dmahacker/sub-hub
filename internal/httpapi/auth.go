@@ -80,8 +80,19 @@ type limiter struct {
 	failures map[string][]time.Time
 }
 
+// limitKey treats an IPv6 /64 as one client, since a single host owns all of it.
+func limitKey(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() && !a.Is4In6() {
+		if p, err := a.WithZone("").Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip
+}
+
 // attempt reserves a try, so that parallel guesses cannot exceed the limit.
 func (l *limiter) attempt(ip string, now time.Time) bool {
+	ip = limitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.failures == nil {
@@ -109,6 +120,7 @@ func (l *limiter) attempt(ip string, now time.Time) bool {
 }
 
 func (l *limiter) reset(ip string) {
+	ip = limitKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.failures, ip)

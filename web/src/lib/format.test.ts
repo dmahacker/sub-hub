@@ -29,5 +29,6 @@ it('names intervals and sections', () => {
   expect([0, 12, 24, 72].map(interval)).toEqual(['仅手动', '每 12 小时', '每天', '每 3 天'])
   expect(sectionName('https://x.example.com/a/OpenAi.list#2')).toBe('OpenAi.list')
   expect(sectionName('inline:GEOIP,CN#1')).toBe('GEOIP,CN')
+  expect(sectionName('https://x.example.com/100%.list#1')).toBe('100%.list')
   expect(sectionName('own:abc')).toBe('自己写的规则')
 })

@@ -411,6 +411,7 @@ func TestMatch(t *testing.T) {
 	r := Resolve(small())
 	for host, want := range map[string]string{
 		"ai.example":            "AI",
+		"ai.example:8443":       "AI",
 		"api.ai.example":        "AI",
 		"notai.example":         "Rest",
 		"www.adserver1.example": "Ads",

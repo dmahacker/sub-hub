@@ -35,9 +35,23 @@ var (
 	ErrInvalid = errors.New("没有一个节点可以使用")
 )
 
+const (
+	maxNodes      = 10000
+	maxComplexity = 2_000_000 // YAML nodes in all proxies after expanding aliases
+)
+
+// Outbounds of mihomo itself. Accepting them from a provider would let traffic
+// leave a line without a proxy.
+var builtinTypes = map[string]bool{"direct": true, "dns": true, "reject": true, "rematch": true}
+
 // ParseSubscription reads a Clash YAML document or a list of share links.
 // When every node is invalid the skip reasons are returned with the error.
-func ParseSubscription(body []byte) ([]Node, []Skipped, error) {
+func ParseSubscription(body []byte) (nodes []Node, skipped []Skipped, err error) {
+	defer func() { // the content is untrusted and mostly handled by mihomo
+		if recover() != nil {
+			nodes, skipped, err = nil, nil, errors.New("内容无法解析")
+		}
+	}()
 	body = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(body), []byte("\ufeff")))
 	if len(body) == 0 {
 		return nil, nil, ErrEmpty
@@ -54,10 +68,13 @@ func ParseSubscription(body []byte) ([]Node, []Skipped, error) {
 		return nil, nil, ErrNoNodes
 	}
 
-	var nodes []Node
-	var skipped []Skipped
+	if len(raws) > maxNodes {
+		return nil, nil, fmt.Errorf("节点过多，最多支持 %d 个", maxNodes)
+	}
+
+	total := maxComplexity
 	for i, raw := range raws {
-		node, name, err := checkNode(raw)
+		node, name, err := checkNode(raw, &total)
 		if err != nil {
 			if name == "" {
 				name = fmt.Sprintf("第 %d 个节点", i+1)
@@ -107,9 +124,11 @@ func linkProxies(body []byte) []*yaml.Node {
 	return out
 }
 
-func checkNode(raw *yaml.Node) (Node, string, error) {
-	budget := 5000
+func checkNode(raw *yaml.Node, total *int) (Node, string, error) {
+	limit := min(5000, *total)
+	budget := limit
 	n, err := expand(raw, 0, &budget)
+	*total -= limit - budget
 	if err != nil {
 		return Node{}, "", err
 	}
@@ -122,6 +141,15 @@ func checkNode(raw *yaml.Node) (Node, string, error) {
 	}
 	if name == "" {
 		return Node{}, "", errors.New("没有名称")
+	}
+	if t := MapGet(n, "type"); t != nil && builtinTypes[t.Value] {
+		return Node{}, name, errors.New("不是代理节点")
+	}
+	// mihomo accepts other spellings of this key; the rest of sub-hub has to find it.
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if strings.ReplaceAll(strings.ToLower(n.Content[i].Value), "_", "-") == "dialer-proxy" {
+			n.Content[i].Value = "dialer-proxy"
+		}
 	}
 	// Prefer the quoted form; fall back in case a field really wants a number.
 	quoted := quoteNumberLike(n)

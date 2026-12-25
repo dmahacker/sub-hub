@@ -22,6 +22,7 @@ func TestRegion(t *testing.T) {
 		"新北 01":             "TW",
 		"Tokyo Premium":     "JP",
 		"日本 x2":             "JP",
+		"台灣 01":             "TW",
 		"狮城 03":             "SG",
 		"Singapore":         "SG",
 		"KR | 首尔":           "KR",

@@ -83,7 +83,12 @@ export function sectionName(id: string, url?: string): string {
   if (id.startsWith('inline:')) return id.slice(7).replace(/#\d+$/, '')
   const link = url || (id.includes('://') ? id.replace(/#\d+$/, '') : '')
   if (!link) return id.startsWith('own:') ? '自己写的规则' : id
-  return decodeURIComponent(link.split('/').pop() || link)
+  const last = link.split('/').pop() || link
+  try {
+    return decodeURIComponent(last)
+  } catch {
+    return last
+  }
 }
 
 export function layerName(id: string | undefined, layers: Layer[]): string {

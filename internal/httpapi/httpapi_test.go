@@ -448,3 +448,40 @@ func TestPages(t *testing.T) {
 	}
 	e.want(404, e.do("GET", "/assets/gone.js", nil))
 }
+
+func TestIPv6ClientsAreLimitedByNetwork(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	for i := range 5 {
+		e.ip = fmt.Sprintf("[2001:db8:1:2::%d]", i+1)
+		e.want(401, e.login("wrong"))
+	}
+	e.ip = "[2001:db8:1:2::99]"
+	e.want(429, e.login(password))
+	e.ip = "[2001:db8:1:3::1]"
+	e.want(200, e.login(password))
+}
+
+// Importing an exported layer again must not reuse its identifiers.
+func TestImportedSectionsGetNewIDs(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	doc := "version: 1\nsections:\n- {op: add, id: own-1, category: AI, rules: ['DOMAIN,x.example']}\n- {op: move, id: own-1, before: other}\nrules:\n- {op: add, section: own-1, rule: 'DOMAIN,y.example'}\n"
+	type reply struct {
+		Overlay struct {
+			Sections []struct{ ID string }
+			Rules    []struct{ Section string }
+		}
+	}
+	first := decode[reply](t, e.want(200, e.do("POST", "/api/overlay/parse", doc)))
+	if first.Overlay.Sections[0].ID != "own-1" {
+		t.Fatalf("%+v", first)
+	}
+	d := decode[draftReply](t, e.want(200, e.do("GET", "/api/draft", nil)))
+	d.Config["layers"] = []any{map[string]any{"id": "m", "name": "m", "overlay": map[string]any{"sections": []any{map[string]any{"op": "add", "id": "own-1", "category": "AI", "rules": []string{"DOMAIN,x.example"}}}}}}
+	e.want(200, e.do("PUT", "/api/draft", d))
+	got := decode[reply](t, e.want(200, e.do("POST", "/api/overlay/parse", doc))).Overlay
+	if id := got.Sections[0].ID; id == "own-1" || got.Sections[1].ID != id || got.Rules[0].Section != id {
+		t.Fatalf("%+v", got)
+	}
+}

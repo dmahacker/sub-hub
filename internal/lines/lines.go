@@ -20,7 +20,7 @@ var regions = []struct {
 	pattern    *regexp.Regexp
 }{
 	{"HK", "🇭🇰", pattern(`香港|深港|沪港|广港|京港|hong ?kong`, `hk|hkg`)},
-	{"TW", "🇹🇼", pattern(`台湾|臺灣|台北|台中|高雄|新北|彰化|taiwan|taipei`, `tw|twn`)},
+	{"TW", "🇹🇼", pattern(`台湾|臺灣|台灣|台北|台中|高雄|新北|彰化|taiwan|taipei`, `tw|twn`)},
 	{"JP", "🇯🇵", pattern(`日本|东京|東京|大阪|埼玉|沪日|深日|广日|京日|japan|tokyo|osaka`, `jp|jpn`)},
 	{"SG", "🇸🇬", pattern(`新加坡|狮城|獅城|坡县|singapore`, `sg|sgp`)},
 	{"US", "🇺🇸", pattern(`美国|美國|美西|美东|洛杉矶|圣何塞|硅谷|西雅图|芝加哥|纽约|达拉斯|凤凰城|united states|los angeles|san jose|silicon valley|seattle|chicago|new york|dallas`, `us|usa`)},

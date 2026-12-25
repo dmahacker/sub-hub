@@ -79,7 +79,7 @@ function DeviceDialog({ device, c, exists, onClose }: { device: Device; c: Confi
   }
   const save = () => {
     const next = { ...d, name: d.name.trim() }
-    return changeDraft((x) => ({ ...x, devices: exists ? x.devices.map((o) => (o.id === d.id ? next : o)) : [...x.devices, next] }))
+    return changeDraft((x) => ({ ...x, devices: exists ? x.devices.map((o) => (o.id === d.id ? next : o)) : [...x.devices, next] }), `${exists ? '已保存' : '已添加'} ${next.name}`)
   }
   const remove = async () => {
     if (await changeDraft((x) => ({ ...x, devices: x.devices.filter((o) => o.id !== d.id) }), `已删除 ${device.name}，发布后链接失效`)) onClose()

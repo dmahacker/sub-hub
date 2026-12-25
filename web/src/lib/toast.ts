@@ -19,6 +19,9 @@ export function toast(t: Toast) {
   timer = window.setTimeout(() => set(null), t.error ? 9000 : 6000)
 }
 
+/** For messages that should outlive the dialog that is about to close. */
+export const toastAfterDialog = (t: Toast) => void setTimeout(() => toast(t), 50)
+
 export function dismissToast() {
   clearTimeout(timer)
   set(null)

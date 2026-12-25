@@ -2,7 +2,7 @@ import { ChevronRight, ClipboardPaste, Pencil, Plus, RefreshCw } from 'lucide-re
 import { useState } from 'react'
 import { api, refresh, useAction, useDraft, useSourceDetail, useSources } from '../lib/data'
 import { ago, fullTime, interval, plain, REGIONS, traffic } from '../lib/format'
-import { toast } from '../lib/toast'
+import { toast, toastAfterDialog } from '../lib/toast'
 import type { Source } from '../lib/types'
 import { Button, Checkbox, Empty, Field, FormDialog, IconButton, Loading, Notice, PageHeader, SelectField, TextField } from '../ui'
 
@@ -169,7 +169,7 @@ function SourceDialog({ source, onClose }: { source?: Source; onClose: () => voi
       try {
         await call('POST', `/sources/${saved.id}/refresh`)
       } catch (e) { // the source itself was saved; its row shows the details
-        toast({ text: `来源已保存，但第一次更新失败：${(e as Error).message}`, error: true })
+        toastAfterDialog({ text: `来源已保存，但第一次更新失败：${(e as Error).message}`, error: true })
       }
     }
   })

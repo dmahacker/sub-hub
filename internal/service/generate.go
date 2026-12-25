@@ -24,10 +24,11 @@ var adapters = map[string]render.Adapter{FormatMihomo: render.Mihomo{}}
 type nodeSet struct {
 	nodes map[string][]core.Node
 	names map[string]string
+	notes []string
 }
 
 func (s *Service) loadNodes() (nodeSet, error) {
-	set := nodeSet{map[string][]core.Node{}, map[string]string{}}
+	set := nodeSet{nodes: map[string][]core.Node{}, names: map[string]string{}}
 	all, err := s.st.Sources()
 	if err != nil {
 		return set, err
@@ -38,8 +39,9 @@ func (s *Service) loadNodes() (nodeSet, error) {
 			continue
 		}
 		p, err := s.sourceNodes(src)
-		if err != nil {
-			return set, err
+		if err != nil { // only the lines that need this source are affected
+			set.notes = append(set.notes, err.Error())
+			continue
 		}
 		set.nodes[src.ID] = p.nodes
 	}
@@ -181,6 +183,7 @@ func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.De
 	if err != nil {
 		return nil, nil, err
 	}
+	notes = append(notes, set.notes...)
 	var blocking []string
 	for _, p := range problems {
 		if text := problemText(cfg, p); p.Blocking {
@@ -219,6 +222,8 @@ func problemText(cfg model.Config, p rules.Problem) string {
 	object := p.Object
 	if link, _, ok := strings.Cut(object, "#"); ok && strings.Contains(link, "://") {
 		object = shortLink(link)
+	} else if strings.HasPrefix(object, "own:") {
+		object = "自己添加的规则"
 	}
 	for _, l := range cfg.Layers {
 		if l.ID == p.Layer && l.Name != object {
@@ -321,7 +326,9 @@ func (s *Service) Summary() ([]DeviceSummary, error) {
 		oldRules, newRules := ruleKeys(before), ruleKeys(now)
 		sum.RulesAdded, sum.RulesRemoved = diffCount(oldRules, newRules)
 		sum.Reordered = sum.RulesAdded+sum.RulesRemoved == 0 && !slices.Equal(oldRules, newRules)
-		sum.NodesAdded, sum.NodesRemoved = diffCount(nodeKeys(beforeIR), nodeKeys(ir))
+		if !slices.ContainsFunc(problems, func(p rules.Problem) bool { return p.Blocking }) {
+			sum.NodesAdded, sum.NodesRemoved = diffCount(nodeKeys(beforeIR), nodeKeys(ir))
+		}
 		out = append(out, sum)
 	}
 	return out, nil

@@ -2,7 +2,7 @@ import { Check, CloudDownload, ListTree, LogOut, MonitorSmartphone, Settings2, W
 import { useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, usePublished, useSources, useStatus, useSummary, useView } from './lib/data'
-import { ago, plain } from './lib/format'
+import { ago, plain, sectionName } from './lib/format'
 import { guideHidden, hideGuide } from './lib/guide'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
@@ -225,7 +225,7 @@ function DeviceChanges({ d }: { d: DeviceSummary }) {
       {blocking.length > 0 && (
         <Notice kind="error">
           这台设备发布后不会更新，{d.new ? '暂时没有可用的订阅' : '会继续使用上一份订阅'}：
-          <ul>{blocking.map((p, i) => <li key={i}>{plain(p.object)}：{p.message}</li>)}</ul>
+          <ul>{blocking.map((p, i) => <li key={i}>{plain(sectionName(p.object))}：{p.message}</li>)}</ul>
         </Notice>
       )}
       {!d.new && d.targets.length > 0 && (

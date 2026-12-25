@@ -163,25 +163,26 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
   const [name, setName] = useState(layer?.name ?? '')
   const [kind, setKind] = useState<'page' | 'file' | 'url'>(layer?.feed ? 'url' : 'page')
   const [text, setText] = useState('')
+  const [missing, setMissing] = useState<string[]>([]) // line names in the file that do not exist
   const [feed, setFeed] = useState<Feed>(layer?.feed ?? { url: '', intervalHours: 24, useProxy: false })
   const save = async () => {
     const label = name.trim()
     if (layer) return changeDraft((c) => ({ ...c, layers: c.layers.map((l) => (l.id === layer.id ? { ...l, name: label, ...(l.feed ? { feed } : {}) } : l)) }), `已保存 ${label}`)
     let overlay: Overlay = {}
-    let unknown: string[] = []
     if (kind === 'file') {
       try {
         const parsed = await api<{ overlay: Overlay; unknownLines: string[] }>('POST', '/overlay/parse', text)
         overlay = parsed.overlay
-        unknown = parsed.unknownLines
+        if (parsed.unknownLines.length && parsed.unknownLines.join() !== missing.join()) {
+          setMissing(parsed.unknownLines)
+          return false
+        }
       } catch (e) {
         toast({ text: (e as Error).message, error: true })
         return false
       }
     }
-    const ok = await changeDraft((c) => addLayer(c, { name: label, overlay, ...(kind === 'url' ? { feed } : {}) }).config, `已新增 ${label}`)
-    if (ok && unknown.length) toast({ text: `文件里的线路 ${unknown.join('、')} 不存在，对应的分类暂时走默认线路，请在分流页重新选择`, error: true })
-    return ok
+    return changeDraft((c) => addLayer(c, { name: label, overlay, ...(kind === 'url' ? { feed } : {}) }).config, `已新增 ${label}`)
   }
   const remove = async () => {
     const ok = await changeDraft((c) => ({
@@ -191,9 +192,9 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
   }
   const kinds = [['page', '在页面上编辑'], ['file', '导入文件'], ['url', '订阅链接']] as const
   return (
-    <FormDialog title={layer ? `编辑 ${layer.name}` : '新增一层规则'} submit={layer ? '保存' : '新增'} onClose={onClose} onSubmit={save}
+    <FormDialog title={layer ? `编辑 ${layer.name}` : '新增一层规则'} submit={layer ? '保存' : missing.length ? '仍然导入' : '新增'} onClose={onClose} onSubmit={save}
       disabled={!name.trim() || (!layer && kind === 'file' && !text.trim())} extra={layer && <Button kind="danger" onClick={() => void remove()}>删除</Button>}>
-      <TextField label="名称" required autoFocus value={name} onChange={setName} placeholder="我的规则" hint={layer ? undefined : '会放在最上面，并用于所有设备。'} />
+      <TextField label="名称" required autoFocus value={name} onChange={setName} placeholder="我的规则" hint={layer ? undefined : kind === 'url' ? '会放在页面编辑的层下面，并用于所有设备。' : '会放在最上面，并用于所有设备。'} />
       {!layer && (
         <div className="choices" role="radiogroup" aria-label="内容从哪里来">
           {kinds.map(([k, label]) => <button key={k} type="button" role="radio" className="choice" aria-checked={kind === k} onClick={() => setKind(k)}>{label}</button>)}
@@ -205,6 +206,7 @@ function LayerDialog({ layer, onClose }: { layer?: Layer; onClose: () => void })
           <Field label="或粘贴内容" hint="sub-hub 的覆盖文件，可以从别的规则层导出得到。导入后在页面上继续编辑。">{(id) => <textarea id={id} className="input" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />}</Field>
         </>
       )}
+      {kind === 'file' && missing.length > 0 && <Notice kind="warn">文件里用到的线路 {missing.join('、')} 不存在。可以先去建好同名线路再导入；仍然导入的话，对应的分类会走默认线路。</Notice>}
       {kind === 'url' && <FeedFields f={feed} onChange={setFeed} hint="sub-hub 的覆盖文件。文件里用线路名称指定去向，线路改名后需要一起改。" />}
     </FormDialog>
   )

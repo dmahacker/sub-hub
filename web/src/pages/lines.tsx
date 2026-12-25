@@ -73,7 +73,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
     ...c,
     lines: c.lines.some((x) => x.id === l.id) ? c.lines.map((x) => (x.id === l.id ? { ...l, name: l.name.trim() } : x)) : [...c.lines, { ...l, name: l.name.trim() }],
     defaultLine: c.defaultLine || l.id,
-  }), exists ? undefined : `已新建线路 ${l.name}`)
+  }), `${exists ? '已保存' : '已新建'}线路 ${l.name}`)
   const remove = async () => {
     if (await changeDraft((c) => ({ ...c, lines: c.lines.filter((x) => x.id !== l.id) }), `已删除线路 ${line.name}`)) onClose()
   }

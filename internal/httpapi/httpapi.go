@@ -702,9 +702,40 @@ func (s *server) parseOverlay(w http.ResponseWriter, r *http.Request) error {
 		}
 		o.Categories[i].Target = &model.Target{Kind: model.ToLine, Line: cfg.Lines[at].ID}
 	}
+	s.renameSections(&o, cfg)
 	slices.Sort(unknown)
 	reply(w, http.StatusOK, map[string]any{"overlay": o, "unknownLines": slices.Compact(unknown)})
 	return nil
+}
+
+// renameSections gives added sections new identifiers when theirs are taken,
+// for example because an exported layer is imported again.
+func (s *server) renameSections(o *model.Overlay, cfg model.Config) {
+	taken := map[string]bool{}
+	for _, l := range cfg.Layers {
+		for _, sec := range l.Overlay.Sections {
+			taken[sec.ID] = taken[sec.ID] || sec.Op == model.OpAdd
+		}
+	}
+	fresh := map[string]string{}
+	for _, sec := range o.Sections {
+		if sec.Op == model.OpAdd && taken[sec.ID] {
+			fresh[sec.ID] = "own:" + newID()
+		}
+	}
+	rename := func(id *string) {
+		if to, ok := fresh[*id]; ok {
+			*id = to
+		}
+	}
+	for i := range o.Sections {
+		rename(&o.Sections[i].ID)
+		rename(&o.Sections[i].Before)
+		rename(&o.Sections[i].After)
+	}
+	for i := range o.Rules {
+		rename(&o.Rules[i].Section)
+	}
 }
 
 func (s *server) knownDevice(id string) error {

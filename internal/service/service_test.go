@@ -570,3 +570,67 @@ func TestSummary(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+// One unreadable cache must neither stop other lines nor its own next update.
+func TestUnreadableCache(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	if _, err := e.st.AddSnapshot("a", store.Snapshot{Raw: []byte("proxies: [{name: x, type: nope}]"), Nodes: 1, At: e.now}, true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := e.config()
+	cfg.DefaultLine = "l2"
+	e.publish(cfg)
+	if out := e.output("d1"); out.Error != "" || !strings.Contains(strings.Join(out.Notes, ""), "机场 a") {
+		t.Fatalf("error %q notes %v", out.Error, out.Notes)
+	}
+	e.ok(e.RefreshSource(context.Background(), "a"))
+	if e.source("a").Pending != 0 {
+		t.Fatal("must be used like a first download")
+	}
+}
+
+func TestRepeatedPlaceholderIsStoredOnce(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	e.web.set("/a", proxies("HK 1"))
+	for range 4 {
+		e.ok(e.RefreshSource(context.Background(), "a"))
+	}
+	snaps, err := e.st.Snapshots("a")
+	e.ok(err)
+	if len(snaps) != 2 {
+		t.Fatalf("%d snapshots", len(snaps))
+	}
+}
+
+func TestLinkChangedDuringUpdate(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	before := e.source("a")
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		src := e.source("a")
+		src.URL = e.web.URL + "/b"
+		e.ok(e.SaveSource(context.Background(), src))
+		_, _ = w.Write([]byte(proxies("OLD 1", "OLD 2", "OLD 3")))
+	}))
+	defer slow.Close()
+	src := before
+	src.URL = slow.URL
+	e.ok(e.SaveSource(context.Background(), src))
+	if err := e.RefreshSource(context.Background(), "a"); err == nil || e.source("a").Current != before.Current {
+		t.Fatalf("content of the old link was used: %v", err)
+	}
+}
+
+func TestAcknowledgingNewCategories(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	cfg, _, err := e.Draft()
+	e.ok(err)
+	cfg.KnownCategories = []string{"AI"}
+	e.save(cfg)
+	if got, _, _ := e.Draft(); len(got.KnownCategories) != 1 {
+		t.Fatalf("%v", got.KnownCategories)
+	}
+}
