@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,4 +261,19 @@ func redact(msg string, n *yaml.Node) string {
 		msg = strings.ReplaceAll(msg, s, "***")
 	}
 	return msg
+}
+
+// With returns a copy whose top-level key holds a string value.
+func (n Node) With(key, value string) Node {
+	raw := *n.Raw
+	raw.Content = slices.Clone(n.Raw.Content)
+	v := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+	for i := 0; i+1 < len(raw.Content); i += 2 {
+		if raw.Content[i].Value == key {
+			raw.Content[i+1] = v
+			return Node{Name: n.Name, Raw: &raw}
+		}
+	}
+	raw.Content = append(raw.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
+	return Node{Name: n.Name, Raw: &raw}
 }
