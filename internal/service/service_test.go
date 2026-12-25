@@ -391,11 +391,17 @@ func TestSaveDraftChecks(t *testing.T) {
 		t.Fatalf("deleting a used line: %v", err)
 	}
 	for name, change := range map[string]func(*model.Config){
-		"same line name":     func(c *model.Config) { c.Lines[1].Name = "高质量" },
-		"reserved name":      func(c *model.Config) { c.Lines[1].Name = "DIRECT" },
-		"bad mode":           func(c *model.Config) { c.Lines[1].Mode = "x" },
-		"bad pattern":        func(c *model.Config) { c.Lines[1].Include = "(" },
-		"bad overlay":        func(c *model.Config) { c.Layers[0].Overlay.Rules = []model.RuleOp{{Op: "add"}} },
+		"same line name": func(c *model.Config) { c.Lines[1].Name = "高质量" },
+		"reserved name":  func(c *model.Config) { c.Lines[1].Name = "DIRECT" },
+		"bad mode":       func(c *model.Config) { c.Lines[1].Mode = "x" },
+		"bad pattern":    func(c *model.Config) { c.Lines[1].Include = "(" },
+		"bad overlay":    func(c *model.Config) { c.Layers[0].Overlay.Rules = []model.RuleOp{{Op: "add"}} },
+		"unusable rule": func(c *model.Config) {
+			c.Layers[0].Overlay.Rules = []model.RuleOp{{Op: "add", Section: "x", Rule: "IP-CIDR,nope"}}
+		},
+		"unusable own rule": func(c *model.Config) {
+			c.Layers[0].Overlay.Sections = []model.SectionOp{{Op: "add", ID: "own:1", Category: "AI", Rules: []string{"URL-REGEX,x"}}}
+		},
 		"bad base link":      func(c *model.Config) { c.Base.URL = "nope" },
 		"unnamed device":     func(c *model.Config) { c.Devices[0].Name = "" },
 		"unknown format":     func(c *model.Config) { c.Devices[0].Format = "surge" },

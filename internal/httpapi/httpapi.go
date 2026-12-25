@@ -75,6 +75,7 @@ func (s *server) routes() []struct {
 		{"DELETE /api/sources/{id}/pending", s.dropPending},
 		{"GET /api/draft", s.draft},
 		{"PUT /api/draft", s.saveDraft},
+		{"GET /api/published", s.published},
 		{"GET /api/view", s.view},
 		{"GET /api/view/rules", s.viewRules},
 		{"GET /api/match", s.match},
@@ -445,6 +446,16 @@ func (s *server) draft(w http.ResponseWriter, _ *http.Request) error {
 		return err
 	}
 	reply(w, http.StatusOK, draftBody{rev, cfg})
+	return nil
+}
+
+// published returns the live configuration; revision is its version.
+func (s *server) published(w http.ResponseWriter, _ *http.Request) error {
+	cfg, version, err := s.Service.Published()
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, draftBody{version, cfg})
 	return nil
 }
 

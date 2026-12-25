@@ -368,6 +368,22 @@ func TestDraftConflictAndLineInUse(t *testing.T) {
 	}
 }
 
+func TestPublishedConfigIsNotTheDraft(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	if p := decode[draftReply](t, e.want(200, e.do("GET", "/api/published", nil))); p.Revision != 0 {
+		t.Fatalf("%+v", p)
+	}
+	e.publish()
+	d := decode[draftReply](t, e.want(200, e.do("GET", "/api/draft", nil)))
+	d.Config["devices"].([]any)[0].(map[string]any)["name"] = "changed"
+	e.want(200, e.do("PUT", "/api/draft", d))
+	p := decode[draftReply](t, e.want(200, e.do("GET", "/api/published", nil)))
+	if p.Revision != 1 || p.Config["devices"].([]any)[0].(map[string]any)["name"] != "路由器" {
+		t.Fatalf("%+v", p)
+	}
+}
+
 func TestViewDoesNotSendAllRules(t *testing.T) {
 	e := setup(t)
 	e.signIn()

@@ -25,7 +25,17 @@ func (s *Service) Draft() (model.Config, int64, error) {
 		cfg.Base.IntervalHours = 24
 		cfg.Test = model.TestOptions{URL: "http://www.gstatic.com/generate_204", Interval: 300, Tolerance: 50}
 	}
-	// The page expects lists, never null.
+	return withLists(cfg), rev, err
+}
+
+// Published returns the live configuration, version 0 when there is none.
+func (s *Service) Published() (model.Config, int64, error) {
+	cfg, version, err := s.st.Published()
+	return withLists(cfg), version, err
+}
+
+// withLists avoids null in JSON, where the page expects lists.
+func withLists(cfg model.Config) model.Config {
 	if cfg.Lines == nil {
 		cfg.Lines = []model.Line{}
 	}
@@ -35,7 +45,7 @@ func (s *Service) Draft() (model.Config, int64, error) {
 	if cfg.Devices == nil {
 		cfg.Devices = []model.Device{}
 	}
-	return cfg, rev, err
+	return cfg
 }
 
 // SaveDraft stores the draft unless it changed since the given revision.
@@ -158,6 +168,9 @@ func checkConfig(cfg model.Config) error {
 		if err := rules.CheckOverlay(l.Overlay); err != nil {
 			return fmt.Errorf("规则层“%s”：%w", l.Name, err)
 		}
+		if err := checkOwnRules(l.Overlay); err != nil {
+			return err
+		}
 		for _, c := range l.Overlay.Categories {
 			if c.Op == model.OpAdd {
 				if err := render.CheckName(c.Name); err != nil {
@@ -193,6 +206,25 @@ func checkConfig(cfg model.Config) error {
 	}
 	if cfg.Test.Interval < 10 || cfg.Test.Interval > 86400 || cfg.Test.Tolerance < 0 || cfg.Test.Tolerance > 10000 {
 		return errors.New("测速间隔应为 10 到 86400 秒，容差应为 0 到 10000 毫秒")
+	}
+	return nil
+}
+
+// checkOwnRules rejects rules typed on the page that could never take effect.
+func checkOwnRules(o model.Overlay) error {
+	var all []string
+	for _, r := range o.Rules {
+		if r.Op == model.OpAdd {
+			all = append(all, r.Rule)
+		}
+	}
+	for _, s := range o.Sections {
+		all = append(all, s.Rules...)
+	}
+	for _, text := range all {
+		if _, err := rules.ParseRule(text); err != nil {
+			return fmt.Errorf("规则“%s”无法使用：%w", text, err)
+		}
 	}
 	return nil
 }
