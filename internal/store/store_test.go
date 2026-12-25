@@ -238,3 +238,14 @@ func TestBackupCanBeOpened(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 }
+
+// The default data directory is relative, and paths may hold any character.
+func TestOpenAcceptsAnyPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"data", "./x/y", "with space", "100%?#", "数据"} {
+		addSource(t, open(t, dir), "a", "A")
+		if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+}

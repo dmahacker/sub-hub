@@ -187,6 +187,8 @@ textarea.input { min-height: 180px; resize: vertical; font: 12.5px/1.6 ui-monosp
 .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 16px 14px 12px 22px; }
 .dialog > header h2 { font-size: 16px; }
 .dialog-body { padding: 4px 22px 22px; overflow-y: auto; display: grid; gap: 16px; }
+.dialog-error { padding: 0 22px 14px; }
+body:has(.dialog) .toaster { display: none; }
 .dialog > footer { display: flex; align-items: center; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); }
 
 /* lists */

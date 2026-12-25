@@ -1,7 +1,7 @@
 import * as RadixDialog from '@radix-ui/react-dialog'
 import * as RadixSelect from '@radix-ui/react-select'
 import { Check, ChevronDown, CircleAlert, LoaderCircle, TriangleAlert, X } from 'lucide-react'
-import { useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { dismissToast, useToast } from './lib/toast'
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'primary' | 'plain' | 'quiet' | 'danger'; busy?: boolean }
@@ -97,9 +97,22 @@ export function SelectField({ label, hint, ...rest }: Parameters<typeof Select>[
   return <Field label={label} hint={hint}>{(id) => <Select id={id} {...rest} />}</Field>
 }
 
+/** Errors raised while a dialog is open belong inside it: the toast would cover
+ * its buttons, and is hidden from assistive technology behind a modal. */
+function useDialogError(): string {
+  const t = useToast()
+  const before = useRef(t?.id)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (t && t.id !== before.current) setError(t.error ? t.text : '')
+  }, [t])
+  return error
+}
+
 export function Dialog({ title, description, onClose, children, footer, wide }: {
   title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; wide?: boolean
 }) {
+  const error = useDialogError()
   return (
     <RadixDialog.Root open onOpenChange={(open) => !open && onClose()}>
       <RadixDialog.Portal>
@@ -113,6 +126,7 @@ export function Dialog({ title, description, onClose, children, footer, wide }: 
             {description && <RadixDialog.Description className="muted">{description}</RadixDialog.Description>}
             {children}
           </div>
+          {error && <div className="dialog-error" role="alert"><Notice kind="error">{error}</Notice></div>}
           {footer && <footer>{footer}</footer>}
         </RadixDialog.Content>
       </RadixDialog.Portal>

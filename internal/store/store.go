@@ -73,6 +73,10 @@ type Store struct{ db *sql.DB }
 
 // Open creates the data directory and database when missing.
 func Open(dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir) // a relative path is not valid in a file: URL
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
