@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router'
 import { useDraft, usePreview, useSources, useStatus, useView } from '../lib/data'
-import { ago, fullTime, hasTime, MODES, plain } from '../lib/format'
+import { ago, fullTime, hasTime, MODES, plain, routeId } from '../lib/format'
 import type { Category, Config, Line, Match, Source, Target, View } from '../lib/types'
 import { Badge, Loading } from '../ui'
 import { CopyLink } from './devices'
@@ -131,7 +131,7 @@ export function routes(v: View, c: Config, all = false): Route[] {
   return list.filter((r) => all || r.line || r.stations.length)
 }
 
-export const routeOf = (t: Target, c: Config) => (t.kind === 'line' ? t.line : t.kind === 'default' ? c.defaultLine : t.kind)
+export const routeOf = (t: Target, c: Config) => routeId(t, c.defaultLine)
 
 const trackY = 17 // centre of the track in a row, as in styles.css
 

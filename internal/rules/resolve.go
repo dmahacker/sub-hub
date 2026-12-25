@@ -34,11 +34,14 @@ type Section struct {
 	ChangedBy []string `json:"changedBy,omitempty"`
 }
 
+// Category is a group of sections with one target. ChangedBy lists the layers
+// that really sent it elsewhere; TargetFrom is the last one that chose at all.
 type Category struct {
 	Name       string       `json:"name"`
 	Target     model.Target `json:"target"`
 	Origin     string       `json:"origin,omitempty"`
 	TargetFrom string       `json:"targetFrom,omitempty"`
+	ChangedBy  []string     `json:"changedBy,omitempty"`
 	IsNew      bool         `json:"isNew,omitempty"`
 }
 
@@ -155,6 +158,7 @@ func (r *resolver) apply(l Layer) {
 	}
 	for i, op := range l.Overlay.Categories {
 		c := r.category(op.Name)
+		known := c != nil
 		switch op.Op {
 		case model.OpDisable: // applied last, so positions can still refer to it
 			continue
@@ -169,7 +173,11 @@ func (r *resolver) apply(l Layer) {
 				continue
 			}
 		}
-		c.Target, c.TargetFrom = r.target(l, op), l.ID
+		t := r.target(l, op)
+		if known && r.route(t) != r.route(c.Target) {
+			c.ChangedBy = append(c.ChangedBy, l.ID)
+		}
+		c.Target, c.TargetFrom = t, l.ID
 	}
 	for i, op := range l.Overlay.Sections {
 		if op.Op != model.OpDisable {
@@ -206,6 +214,15 @@ func (r *resolver) apply(l Layer) {
 			r.Sections = slices.DeleteFunc(r.Sections, func(s Section) bool { return s.Category == op.Name })
 		}
 	}
+}
+
+// route makes targets comparable: following the default line is the same as
+// choosing that line.
+func (r *resolver) route(t model.Target) model.Target {
+	if t.Kind == model.ToDefault {
+		return model.Target{Kind: model.ToLine, Line: r.in.DefaultLine}
+	}
+	return t
 }
 
 func (r *resolver) target(l Layer, op model.CategoryOp) model.Target {

@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router'
 import { changeTotal, flatten, layerChanges, summary, type CategoryChange } from '../lib/changes'
 import { conditionOf, describeRule } from '../lib/conditions'
 import { api, changeDraft, useFeeds, useView } from '../lib/data'
-import { newId, plain, sectionTitle, targetLabel } from '../lib/format'
+import { newId, plain, routeId, sectionTitle, targetLabel } from '../lib/format'
 import { addRule, addRules, disableSection, enableCategory, enableSection, removeRule, replaceRule, resetCategory, restoreCategory, restoreSection, setFinal, setTargets } from '../lib/overlay'
 import type { Config, Layer, Overlay, View } from '../lib/types'
 import { Button, Choices, Dot, Empty, IconButton, Loading } from '../ui'
@@ -41,7 +41,7 @@ export function MineTab({ c }: { c: Config }) {
           {!c.layers.length && <li className={asked === BASE ? '' : 'current'}><button type="button" onClick={() => setParams({ tab: 'mine' })}><strong>我的规则</strong><span className="muted small">还没有改动</span></button></li>}
           {c.layers.map((l, i) => (
             <li key={l.id} className={chosen?.id === l.id ? 'current' : ''}>
-              <button type="button" aria-current={chosen?.id === l.id || undefined} onClick={() => open(l.id)}><strong>{l.name}</strong><span className="muted small">{describeLayer(l, c)}</span></button>
+              <button type="button" aria-current={chosen?.id === l.id || undefined} onClick={() => open(l.id)}><strong>{l.name}</strong><span className="muted small"><LayerNote l={l} c={c} /></span></button>
               {c.layers.length > 1 && (
                 <span className="move">
                   <IconButton label={`${l.name} 上移`} disabled={i === c.layers.length - 1} onClick={() => swap(i, 1)}><ArrowUp size={14} /></IconButton>
@@ -62,9 +62,10 @@ export function MineTab({ c }: { c: Config }) {
   )
 }
 
-function describeLayer(l: Layer, c: Config): string {
+function LayerNote({ l, c }: { l: Layer; c: Config }) {
+  const below = useView(c.layers.slice(0, c.layers.indexOf(l)).map((x) => x.id))
   const users = c.devices.filter((d) => d.layers?.includes(l.id)).map((d) => d.name)
-  const what = l.feed ? '来自链接，自动更新' : `${changeTotal(l.overlay)} 处改动`
+  const what = l.feed ? '来自链接，自动更新' : below.data ? `${changeTotal(l.overlay, below.data, c.defaultLine)} 处改动` : '…'
   return users.length === c.devices.length ? what : `${what}，${users.length ? `只用于 ${users.join('、')}` : '没有设备使用'}`
 }
 
@@ -141,8 +142,8 @@ function Changes({ l, o, c }: { l: Layer; o: Overlay; c: Config }) {
   const view = useView(ids)
   if (!below.data || !view.data) return <Loading error={below.error ?? view.error} />
   const e = { ...makeEditing(c, view.data, ids, l.id), readOnly: !!l.feed }
-  const all = layerChanges(o, below.data)
-  const found = q.trim() ? layerChanges(o, below.data, q) : all
+  const all = layerChanges(o, below.data, c.defaultLine)
+  const found = q.trim() ? layerChanges(o, below.data, c.defaultLine, q) : all
   return (
     <>
       <div className="toolbar">
@@ -168,7 +169,8 @@ function coveredBy(g: CategoryChange, l: Layer, c: Config): string {
   for (const x of c.layers.slice(c.layers.indexOf(l) + 1).reverse()) {
     const ops = (x.overlay.categories ?? []).filter((y) => y.name === g.name)
     if (ops.some((y) => y.op === 'disable')) return `上面的“${x.name}”删除了这个分类，这里的改动暂时不起作用`
-    if (g.target && ops.length) return `上面的“${x.name}”给它换了线路，以那里为准`
+    const other = ops.at(-1)?.target
+    if (g.target && other) return routeId(other, c.defaultLine) === routeId(g.target, c.defaultLine) ? '' : `上面的“${x.name}”给它换了线路，以那里为准`
   }
   return ''
 }

@@ -215,6 +215,30 @@ func TestCategoryOps(t *testing.T) {
 	}
 }
 
+// Choosing the line a category already uses is no change.
+func TestCategoryChangedBy(t *testing.T) {
+	set := func(name string, target *model.Target) model.Overlay {
+		return model.Overlay{Categories: []model.CategoryOp{{Op: "set", Name: name, Target: target}}}
+	}
+	for name, tc := range map[string]struct {
+		layers []Layer
+		want   []string
+	}{
+		"same as the default line": {[]Layer{layer("a", set("AI", to("line", "l1")))}, nil},
+		"another line":             {[]Layer{layer("a", set("AI", to("line", "l2")))}, []string{"a"}},
+		"repeated above":           {[]Layer{layer("a", set("AI", to("line", "l2"))), layer("b", set("AI", to("line", "l2")))}, []string{"a"}},
+		"changed back above":       {[]Layer{layer("a", set("AI", to("line", "l2"))), layer("b", set("AI", to("line", "l1")))}, []string{"a", "b"}},
+	} {
+		r := Resolve(small(tc.layers...))
+		if c := category(t, r, "AI"); !reflect.DeepEqual(c.ChangedBy, tc.want) || c.TargetFrom != tc.layers[len(tc.layers)-1].ID {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	if c := category(t, Resolve(small(layer("a", set("Direct", to("direct"))))), "Direct"); c.ChangedBy != nil {
+		t.Errorf("Direct = %+v", c)
+	}
+}
+
 func TestSectionOps(t *testing.T) {
 	for _, tc := range []struct {
 		name string

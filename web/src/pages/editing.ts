@@ -34,7 +34,7 @@ export function useTraffic() {
 /** The layers that say something about a category. */
 export function changedIn(x: Category, v: View): string[] {
   const sections = v.sections.filter((s) => s.category === x.name)
-  return [...new Set([x.origin, x.targetFrom, ...sections.flatMap((s) => [s.origin, ...s.changedBy])])].filter((id): id is string => !!id)
+  return [...new Set([x.origin, ...(x.changedBy ?? []), ...sections.flatMap((s) => [s.origin, ...s.changedBy])])].filter((id): id is string => !!id)
 }
 
 export const followers = (v: View) => v.categories.filter((x) => x.target.kind === 'default').map((x) => x.name)

@@ -1,6 +1,6 @@
 // What one layer changes, arranged for reading: by category, then by section.
-import { plain, sectionName } from './format'
-import type { Overlay, SectionOp, Target, View } from './types'
+import { plain, routeId, sectionName } from './format'
+import type { CategoryOp, Overlay, SectionOp, Target, View } from './types'
 
 export interface SectionChange {
   id: string
@@ -11,11 +11,19 @@ export interface SectionChange {
   rules: string[]
   removed: string[]
 }
-/** The name is empty for changes to sections that no longer exist. */
+/** `target` is only there if it differs from what the layers below say. The name is empty for changes to sections that no longer exist. */
 export interface CategoryChange { name: string; added: boolean; disabled: boolean; target?: Target; sections: SectionChange[] }
 
+/** Whether the operation has any effect. Choosing the line that a category has
+ * anyway is no change to the reader. */
+function matters(x: CategoryOp, below: View, defaultLine: string): boolean {
+  if (x.op !== 'set') return true
+  const before = below.categories.find((y) => y.name === x.name)
+  return !before || routeId(before.target, defaultLine) !== routeId(x.target ?? { kind: 'default' }, defaultLine)
+}
+
 /** `below` is the result of the layers under this one. */
-export function layerChanges(o: Overlay, below: View, q = ''): CategoryChange[] {
+export function layerChanges(o: Overlay, below: View, defaultLine: string, q = ''): CategoryChange[] {
   const own = new Map((o.sections ?? []).filter((s) => s.op === 'add').map((s): [string, SectionOp] => [s.id, s]))
   const groups = new Map<string, CategoryChange>()
   const group = (name: string) => {
@@ -30,6 +38,7 @@ export function layerChanges(o: Overlay, below: View, q = ''): CategoryChange[] 
     return s
   }
   for (const x of o.categories ?? []) {
+    if (!matters(x, below, defaultLine)) continue
     const g = group(x.name)
     if (x.op === 'add') g.added = true
     if (x.op === 'disable') g.disabled = true
@@ -94,7 +103,7 @@ export function summary(g: CategoryChange): string {
   ].filter(Boolean).join('，')
 }
 
-export function changeTotal(o: Overlay): number {
+export function changeTotal(o: Overlay, below: View, defaultLine: string): number {
   const sections = (o.sections ?? []).reduce((n, s) => n + (s.op === 'add' ? (s.url ? 1 : 0) + (s.rules?.length ?? 0) : 1), 0)
-  return (o.categories?.length ?? 0) + sections + (o.rules?.length ?? 0)
+  return (o.categories ?? []).filter((x) => matters(x, below, defaultLine)).length + sections + (o.rules?.length ?? 0)
 }

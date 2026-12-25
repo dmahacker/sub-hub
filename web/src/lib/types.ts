@@ -68,7 +68,7 @@ export interface SourceDetail {
 
 export interface Problem { layer?: string; object: string; message: string; blocking: boolean; change?: Change }
 export interface Change { list: 'categories' | 'sections' | 'rules'; index: number; fix: 'remove' | 'place' | 'rule'; rule?: string }
-export interface Category { name: string; target: Target; origin?: string; targetFrom?: string; isNew?: boolean }
+export interface Category { name: string; target: Target; origin?: string; targetFrom?: string; changedBy?: string[]; isNew?: boolean }
 export interface Section { id: string; category: string; url: string; origin: string; changedBy: string[]; count: number }
 export interface View {
   categories: Category[]

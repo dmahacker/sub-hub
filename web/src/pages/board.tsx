@@ -50,7 +50,7 @@ export function Board({ v, e, hit, show }: { v: View; e: Editing; hit?: string; 
     void e.edit(
       (c, layer) => (last ? setFinal(c, layer, x.name, target, followers(v)) : setTargets(c, layer, [x.name], target)),
       `${last ? '其他所有' : plain(x.name)} 改走 ${targetLabel(target, e.c).text}`,
-      (old) => ({ ...old, categories: old.categories.map((y) => (y.name === x.name ? { ...y, target, targetFrom: e.layer } : y)) }),
+      (old) => ({ ...old, categories: old.categories.map((y) => (y.name === x.name ? { ...y, target, targetFrom: e.layer, changedBy: [...(y.changedBy ?? []), e.layer] } : y)) }),
     )
   }
   const chip = (x: Category) => (

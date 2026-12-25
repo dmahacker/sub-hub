@@ -71,6 +71,9 @@ export function interval(hours: number): string {
   return hours % 24 === 0 ? `每 ${hours / 24} 天` : `每 ${hours} 小时`
 }
 
+/** Makes targets comparable: following the default line is the same as choosing it. */
+export const routeId = (t: Target, defaultLine: string) => (t.kind === 'line' ? t.line : t.kind === 'default' ? defaultLine : t.kind)
+
 export function targetLabel(t: Target, c: Config): { text: string; color?: string } {
   if (t.kind === 'direct') return { text: '直连' }
   if (t.kind === 'reject') return { text: '拦截' }
