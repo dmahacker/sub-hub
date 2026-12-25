@@ -223,6 +223,18 @@ func (s *Store) SourceFailed(id, reason string, at time.Time) error {
 	return changed(s.db.Exec(`UPDATE sources SET last_attempt = ?, last_error = ? WHERE id = ?`, unix(at), reason, id))
 }
 
+// SourceUnchanged records a download that equals the current snapshot.
+func (s *Store) SourceUnchanged(id, userinfo string, at time.Time) error {
+	return s.tx(func(tx *sql.Tx) error {
+		if userinfo != "" {
+			if _, err := tx.Exec(`UPDATE source_snapshots SET userinfo = ? WHERE id = (SELECT current FROM sources WHERE id = ?)`, userinfo, id); err != nil {
+				return err
+			}
+		}
+		return changed(tx.Exec(`UPDATE sources SET pending = 0, last_success = ?, last_attempt = ?, last_error = '' WHERE id = ?`, unix(at), unix(at), id))
+	})
+}
+
 // Snapshot is one successful download. Raw is only filled when saving.
 type Snapshot struct {
 	ID       int64     `json:"id"`
@@ -355,6 +367,11 @@ func (s *Store) SaveFeed(link string, files map[string][]byte, at time.Time) err
 			(SELECT id FROM feed_snapshots WHERE url = ?1 ORDER BY id DESC LIMIT ?2)`, link, keepSnapshots)
 		return err
 	})
+}
+
+// FeedUnchanged records a download that equals the current files.
+func (s *Store) FeedUnchanged(link string, at time.Time) error {
+	return changed(s.db.Exec(`UPDATE feeds SET last_attempt = ?, last_error = '' WHERE url = ?`, unix(at), link))
 }
 
 func (s *Store) FeedFailed(link, reason string, at time.Time) error {

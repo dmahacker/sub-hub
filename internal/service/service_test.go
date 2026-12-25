@@ -351,7 +351,7 @@ func TestDevicesFailIndependently(t *testing.T) {
 	cfg.Layers = append(cfg.Layers, model.Layer{ID: "bulk", Name: "bulk", Overlay: model.Overlay{Categories: []model.CategoryOp{{Op: "set", Name: "AI", Target: &model.Target{Kind: "line", Line: "l2"}}}}})
 	cfg.Lines[1].Regions = []string{"KR"} // no node matches
 	cfg.Devices[0].Layers = []string{"mine", "bulk"}
-	cfg.Devices = append(cfg.Devices, model.Device{ID: "d2", Name: "手机", Layers: []string{"mine"}})
+	cfg.Devices = append(cfg.Devices, model.Device{ID: "d2", Name: "手机", Layers: []string{"mine"}, Format: "mihomo"})
 	e.publish(cfg)
 	d1, d2 := e.output("d1"), e.output("d2")
 	if !bytes.Equal(d1.Content, before.Content) || d1.ETag != before.ETag || !strings.Contains(d1.Error, "大流量") {
