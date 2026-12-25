@@ -75,8 +75,8 @@ export function targetLabel(t: Target, c: Config): { text: string; color?: strin
   if (t.kind === 'direct') return { text: '直连' }
   if (t.kind === 'reject') return { text: '拦截' }
   const line = c.lines.find((l) => l.id === (t.kind === 'default' ? c.defaultLine : t.line))
-  if (!line) return { text: t.kind === 'default' ? '默认线路（未设置）' : '线路不存在' }
-  return { text: t.kind === 'default' ? `默认 · ${line.name}` : line.name, color: line.color }
+  if (!line) return { text: t.kind === 'default' ? '还没有线路' : '线路不存在' }
+  return { text: line.name, color: line.color }
 }
 
 export function sectionName(id: string, url?: string): string {
@@ -108,7 +108,7 @@ export function ruleParts(text: string): RuleParts {
 }
 
 export function layerName(id: string | undefined, layers: Layer[]): string {
-  return id ? (layers.find((l) => l.id === id)?.name ?? '已删除的层') : '基础规则'
+  return id ? (layers.find((l) => l.id === id)?.name ?? '已删除的层') : '规则库'
 }
 
 /** crypto.randomUUID is missing on plain HTTP pages. */

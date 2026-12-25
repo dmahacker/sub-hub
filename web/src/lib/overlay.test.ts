@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Config, Overlay } from './types'
 import {
   addCategory, addRule, addSection, changeCount, disableCategory, disableSection, dropStale, enableCategory, enableSection, moveSection, moveSections,
-  removeRule, replaceRule, restoreCategory, restoreSection, setTargets,
+  addRules, removeRule, dropAllStale, setFinal, replaceLine, replaceRule, restoreCategory, restoreSection, setTargets,
 } from './overlay'
 
 const config = (mine: Overlay = {}): Config => ({
@@ -166,4 +166,37 @@ it('counts changes between two configurations', () => {
   let b = setTargets(a, 'mine', ['AI', 'Video'], { kind: 'direct' })
   b = { ...b, defaultLine: '', lines: [{ ...b.lines[0], name: '新名字' }] }
   expect(changeCount(a, b)).toBe(4)
+})
+
+it('drops several stale changes at once', () => {
+  const c = config({ categories: [{ op: 'disable', name: 'A' }, { op: 'disable', name: 'B' }, { op: 'disable', name: 'C' }] })
+  const stale = (object: string, index: number) => ({ layer: 'mine', object, message: '', blocking: false, change: { list: 'categories' as const, index, fix: 'remove' as const } })
+  expect(mine(dropAllStale(c, [stale('A', 0), stale('C', 2)])).categories).toEqual([{ op: 'disable', name: 'B' }])
+})
+
+it('empties a line before it is deleted', () => {
+  let c = setTargets(config(), 'mine', ['AI'], { kind: 'line', line: 'l1' })
+  c = { ...c, lines: [...c.lines, { ...c.lines[0], id: 'l2', name: '大流量' }] }
+  const moved = replaceLine(c, 'l1', { kind: 'line', line: 'l2' }, 'mine', ['Rest'])
+  expect(moved.lines.map((l) => l.id)).toEqual(['l2'])
+  expect(moved.defaultLine).toBe('l2')
+  expect(mine(moved).categories).toEqual([{ op: 'set', name: 'AI', target: { kind: 'line', line: 'l2' } }])
+  const direct = replaceLine(c, 'l1', { kind: 'direct' }, 'mine', ['Rest'])
+  expect(mine(direct).categories).toEqual([{ op: 'set', name: 'AI', target: { kind: 'direct' } }, { op: 'set', name: 'Rest', target: { kind: 'direct' } }])
+})
+
+it('puts countries last and everything else first', () => {
+  const c = addRules(config(), 'mine', 'own:1', 'Work', ['GEOIP,JP', 'DST-PORT,22'], ['a'])
+  expect(mine(c).sections).toEqual([
+    { op: 'add', id: 'own:1', category: 'Work', rules: ['DST-PORT,22'], before: 'a' },
+    { op: 'add', id: 'own:1-geo', category: 'Work', rules: ['GEOIP,JP'] },
+  ])
+})
+
+it('moves the final category without taking others along', () => {
+  const start = { ...config(), lines: [...config().lines, { ...config().lines[0], id: 'l2', name: '大流量' }] }
+  const c = setFinal(start, 'mine', 'Rest', { kind: 'line', line: 'l2' }, ['Rest', 'AI'])
+  expect(c.defaultLine).toBe('l2')
+  expect(mine(c).categories).toEqual([{ op: 'set', name: 'Rest', target: { kind: 'line', line: 'l2' } }, { op: 'set', name: 'AI', target: { kind: 'line', line: 'l1' } }])
+  expect(setFinal(start, 'mine', 'Rest', { kind: 'direct' }, ['Rest', 'AI']).defaultLine).toBe('l1')
 })

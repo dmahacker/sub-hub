@@ -18,7 +18,7 @@ export function OverviewPage() {
   const steps = [
     { done: sources.data.some((s) => s.current), to: '/sources', label: '添加机场', hint: '填订阅链接，或直接粘贴节点' },
     { done: c.lines.length > 0, to: '/lines', label: '组合线路', hint: '比如“高质量”和“大流量”' },
-    { done: !!c.base.url && !!c.defaultLine, to: '/traffic?tab=rules', label: '选分流规则', hint: '例如 ACL4SSR，再给每类流量指定线路' },
+    { done: !!c.base.url && !!c.defaultLine, to: '/traffic', label: '分配流量', hint: '选一份规则库，再决定每一类走哪条线路' },
     { done: c.devices.length > 0, to: '/devices', label: '添加设备', hint: '每台设备有一个固定的订阅链接' },
     { done: status.data.version > 0, to: '', label: '发布', hint: '点页面底部的“发布”，链接就能用了' },
   ]
@@ -35,7 +35,7 @@ export function OverviewPage() {
               {ready ? <h1>线路图</h1> : <h2>线路图</h2>}
               <p className="muted">{sources.data.length} 个机场，{nodes} 个节点，{c.lines.length} 条线路</p>
             </div>
-            <MatchForm e={{ c }} onMatch={setMatch} />
+            <MatchForm c={c} onMatch={setMatch} />
           </header>
           {view.data ? <TrackMap v={view.data} c={c} sources={sources.data} match={match} /> : <Loading error={view.error} retry={() => void view.refetch()} />}
           {c.devices.length > 0 && (
@@ -164,7 +164,6 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
 
   const matched = match && routeOf(match.target, c)
   const dimmed = (key: string) => (hover ? !used(hover).some((l) => l.id === key) : !!matched && matched !== key)
-  const count = (name: string) => v.sections.reduce((n, s) => n + (s.category === name ? s.count : 0), 0)
   return (
     <div ref={box} className="map">
       <svg aria-hidden>
@@ -175,7 +174,7 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
           <li key={s.id} data-source={s.id} className={used(s.id).length ? '' : 'unused'} onMouseEnter={() => setHover(used(s.id).length ? s.id : '')} onMouseLeave={() => setHover('')}>
             <Link to="/sources" onFocus={() => setHover(used(s.id).length ? s.id : '')} onBlur={() => setHover('')}>{s.name}</Link>
             <span className={`small ${s.pending || s.lastError ? 'warn-text' : 'muted'}`}>
-              {!s.enabled ? '已停用' : s.pending ? '新内容待确认' : s.lastError ? '更新失败' : used(s.id).length ? `${s.nodes} 个节点` : '没有线路使用'}
+              {!s.enabled ? '已停用' : s.pending ? '新内容待确认' : s.lastError ? '更新失败' : used(s.id).length ? `${s.nodes} 个节点` : '还没加进线路'}
             </span>
           </li>
         ))}
@@ -189,7 +188,6 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
               {r.stations.map((s) => (
                 <li key={s.name} className={match?.category === s.name ? 'hit' : ''}>
                   <Link to={`/traffic?show=${encodeURIComponent(s.name)}`}>{s.name === v.final ? '其他所有' : plain(s.name)}</Link>
-                  <span className="muted small">{s.name === v.final ? plain(s.name) : `${count(s.name)} 条规则`}</span>
                 </li>
               ))}
               {!r.stations.length && <li><Link to="/traffic">还没有流量走这里</Link></li>}

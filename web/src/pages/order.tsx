@@ -108,7 +108,7 @@ function Row({ g, last, e, open, onOpen, children }: {
           <IconButton className="expand" label={open ? `收起 ${name}` : `查看 ${name} 的规则`} aria-expanded={open} onClick={onOpen}><ChevronRight size={17} className={open ? 'turned' : ''} /></IconButton>
         )}
         <div className="where">
-          <div className="title">{last ? <>其他所有 <span className="muted" style={{ fontWeight: 400 }}>{name}</span></> : name}{category.isNew && <button type="button" className="tag accent new" title="基础规则里新出现的分类。点一下表示知道了" aria-label={`${name} 是新增的分类，点击表示知道了`}
+          <div className="title">{last ? <>其他所有 <span className="muted" style={{ fontWeight: 400 }}>{name}</span></> : name}{category.isNew && <button type="button" className="tag accent new" title="规则库里新出现的分类。点一下表示知道了" aria-label={`${name} 是新增的分类，点击表示知道了`}
             onClick={() => void changeDraft((c) => ({ ...c, knownCategories: [...(c.knownCategories ?? []), category.name] }))}>新增</button>}</div>
           {notes.length > 0 && <div className="sub">{notes.join(' · ')}</div>}
         </div>

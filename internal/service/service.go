@@ -123,7 +123,7 @@ func (s *Service) proxy(use bool) (string, error) {
 func (s *Service) SaveSource(ctx context.Context, src store.Source) error {
 	src.URL = strings.TrimSpace(src.URL)
 	if src.ID == "" {
-		return errors.New("来源缺少标识")
+		return errors.New("机场缺少标识")
 	}
 	if err := render.CheckName(src.Name); err != nil {
 		return err
@@ -148,7 +148,7 @@ func (s *Service) SaveSource(ctx context.Context, src store.Source) error {
 	}
 	for _, other := range all {
 		if other.ID != src.ID && other.Name == src.Name {
-			return errors.New("已有同名的来源")
+			return errors.New("已有同名的机场")
 		}
 	}
 	if err := s.st.SaveSource(src); err != nil {
@@ -180,7 +180,7 @@ func (s *Service) refreshSource(ctx context.Context, id string) error {
 		return err
 	}
 	if src.URL == "" {
-		return errors.New("这个来源没有订阅链接，请用粘贴或上传更新")
+		return errors.New("这个机场没有订阅链接，请粘贴节点来更新")
 	}
 	ua := src.UserAgent
 	if ua == "" {
@@ -303,7 +303,7 @@ func (s *Service) sourceNodes(src store.Source) (parsedNodes, error) {
 			return p, err
 		}
 		if p.nodes, p.skipped, err = core.ParseSubscription(raw); err != nil {
-			return p, fmt.Errorf("来源“%s”的缓存无法读取：%w", src.Name, err)
+			return p, fmt.Errorf("机场“%s”的缓存无法读取：%w", src.Name, err)
 		}
 		s.parsedMu.Lock()
 		if len(s.parsed) > 64 {

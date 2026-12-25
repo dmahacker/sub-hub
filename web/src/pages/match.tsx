@@ -1,20 +1,22 @@
 import { useQuery } from '@tanstack/react-query'
 import { Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { describeRule } from '../lib/conditions'
 import { api } from '../lib/data'
 import { layerName, plain, sectionName, targetLabel } from '../lib/format'
 import type { Config, Match } from '../lib/types'
-import { Dot, IconButton } from '../ui'
+import { Button, Dot, IconButton } from '../ui'
 
-export function MatchForm({ e, onMatch }: { e: { c: Config; layers?: string[] }; onMatch?: (m?: Match) => void }) {
+/** Tells where a site goes. `detail` names the rule behind it. */
+export function MatchForm({ c, layers, detail, onMatch, onChange }: { c: Config; layers?: string[]; detail?: boolean; onMatch?: (m?: Match) => void; onChange?: (host: string) => void }) {
   const [host, setHost] = useState('')
   const [asked, setAsked] = useState('')
   // Under the key of the rules, so that it is asked again after every edit.
   const result = useQuery({
-    queryKey: ['rules', 'match', asked, e.layers ?? 'all'],
+    queryKey: ['rules', 'match', asked, layers ?? 'all'],
     queryFn: () => {
       const p = new URLSearchParams({ host: asked })
-      if (e.layers) p.set('layers', e.layers.join(','))
+      if (layers) p.set('layers', layers.join(','))
       return api<Match>('GET', `/match?${p}`)
     },
     enabled: !!asked,
@@ -22,15 +24,15 @@ export function MatchForm({ e, onMatch }: { e: { c: Config; layers?: string[] };
     retry: false,
   })
   const m = asked ? result.data : undefined
-  const to = m && targetLabel(m.target, e.c)
+  const to = m && targetLabel(m.target, c)
   useEffect(() => onMatch?.(result.error ? undefined : m), [m, result.error])
   return (
     <>
       <form className="field" onSubmit={(ev) => { ev.preventDefault(); setAsked(host.trim()) }}>
-        <label htmlFor="match">查一个域名走哪条线路</label>
+        <label htmlFor="match">查一个网站走哪条线路</label>
         <div className="search">
-          <input id="match" className="input" value={host} onChange={(ev) => setHost(ev.target.value)} placeholder="copilot.microsoft.com" spellCheck={false} autoCapitalize="off" />
-          <IconButton type="submit" label="测试"><Search size={16} /></IconButton>
+          <input id="match" className="input" value={host} onChange={(ev) => setHost(ev.target.value)} placeholder="粘贴网址，例如 youtube.com" spellCheck={false} autoCapitalize="off" />
+          <IconButton type="submit" label="查询"><Search size={16} /></IconButton>
         </div>
       </form>
       {asked && (m || result.error) && (
@@ -39,9 +41,13 @@ export function MatchForm({ e, onMatch }: { e: { c: Config; layers?: string[] };
           {result.error && <span className="error-text">{result.error.message}</span>}
           {m && to && !result.error && (
             <>
-              <span className="inline"><strong>{m.host}</strong> 属于 {plain(m.category)}，走 {to.color && <Dot color={to.color} />}<strong>{to.text}</strong></span>
-              <span className="muted small break">{m.rule === 'FINAL' ? '没有匹配到任何规则，按“其他所有”处理。' : <>匹配的规则：<code>{m.rule}</code>，在 {sectionName(m.section ?? '')}（{layerName(m.layer, e.c.layers)}）</>}</span>
-              {m.ipRule && <span className="warn-text small break">这里没有解析 IP，前面还有按 IP 判断的规则。例如匹配到 <code>{m.ipRule}</code> 时，会改按 {plain(m.ipCategory ?? '')} 处理。</span>}
+              <span className="inline">
+                <strong className="break">{m.host}</strong> 走 <Dot color={to.color ?? m.target.kind} /><strong>{to.text}</strong>
+                <span className="muted">{m.rule === 'FINAL' ? '没有分类包含它，按“其他所有”处理' : `属于 ${plain(m.category)}`}</span>
+                {onChange && <Button onClick={() => onChange(m.host)}>改走别处</Button>}
+              </span>
+              {detail && m.rule !== 'FINAL' && <span className="muted small break">匹配的规则：<code>{m.rule}</code>，在 {sectionName(m.section ?? '')}（{layerName(m.layer, c.layers)}）</span>}
+              {m.ipRule && m.ipCategory !== m.category && <span className="muted small break">如果它的服务器{m.ipRule.startsWith('GEOIP') ? '在' : '属于'}{describeRule(m.ipRule).text}，会改按“{plain(m.ipCategory ?? '')}”处理。</span>}
             </>
           )}
         </div>

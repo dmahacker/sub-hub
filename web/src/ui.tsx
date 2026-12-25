@@ -151,6 +151,51 @@ export function Dialog({ title, description, onClose, children, footer, wide }: 
   )
 }
 
+/** A panel beside the page, which stays usable. */
+export function Sheet({ title, subtitle, onClose, children }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  return (
+    <RadixDialog.Root open modal={false} onOpenChange={(open) => !open && onClose()}>
+      <RadixDialog.Portal>
+        <RadixDialog.Content ref={box} className="sheet" aria-describedby={undefined} tabIndex={-1} onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => (e.target as HTMLElement).closest?.('.condition') && e.preventDefault()} // cancels the form instead
+          onOpenAutoFocus={(e) => { e.preventDefault(); box.current?.focus({ preventScroll: true }) }}>
+          <header>
+            <div className="grow"><RadixDialog.Title>{title}</RadixDialog.Title>{subtitle && <div className="inline muted">{subtitle}</div>}</div>
+            <RadixDialog.Close asChild><IconButton label="关闭"><X size={18} /></IconButton></RadixDialog.Close>
+          </header>
+          {children}
+        </RadixDialog.Content>
+      </RadixDialog.Portal>
+    </RadixDialog.Root>
+  )
+}
+
+/** Options most people never need. Open when one of them is in use. */
+export function More({ open = false, label = '更多选项', children }: { open?: boolean; label?: string; children: ReactNode }) {
+  const [start] = useState(open)
+  return <details className="more" open={start}><summary><ChevronDown size={15} aria-hidden />{label}</summary><div className="stack">{children}</div></details>
+}
+
+/** One choice of a few, all visible. */
+export function Choices<T extends string>({ label, value, options, onChange, hint, hideLabel }: {
+  label: string; value: T | ''; options: { value: T; label: string; color?: string }[]; onChange: (v: T) => void; hint?: ReactNode; hideLabel?: boolean
+}) {
+  return (
+    <div className="field">
+      {!hideLabel && <span className="label">{label}</span>}
+      <div className="choices" role="radiogroup" aria-label={label}>
+        {options.map((o) => (
+          <button key={o.value} type="button" role="radio" className="choice" aria-checked={o.value === value} onClick={() => onChange(o.value)}>
+            {o.color && <Dot color={o.color} />}{o.label}
+          </button>
+        ))}
+      </div>
+      {hint && <p className="hint">{hint}</p>}
+    </div>
+  )
+}
+
 /** A dialog with a form: Enter submits, and it closes when submitting works. */
 export function FormDialog({ title, description, onClose, onSubmit, submit = '保存', disabled, children, wide, danger, extra }: {
   title: string; description?: ReactNode; onClose: () => void; onSubmit: () => Promise<boolean>; submit?: string

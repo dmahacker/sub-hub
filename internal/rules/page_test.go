@@ -229,3 +229,46 @@ func TestDroppingAChangeSolvesTheProblem(t *testing.T) {
 		})
 	}
 }
+
+func TestNewestSiteWins(t *testing.T) {
+	p := newPage(t, "A", "B")
+	add := func(id, category string, rules ...string) { p.do("addSites", id, category, rules, p.order()) }
+	goes := func(host, category string) {
+		t.Helper()
+		r := p.resolve()
+		if m := Match(r, host); m.Category != category || len(r.Problems) > 0 {
+			t.Fatalf("%s goes to %s, want %s; %+v", host, m.Category, category, r.Problems)
+		}
+	}
+	add("own:1", "B", "DOMAIN-SUFFIX,a.example")
+	goes("a.example", "B")
+	add("own:2", "A", "DOMAIN-SUFFIX,x.a.example")
+	goes("x.a.example", "A")
+	goes("a.example", "B")
+	add("own:3", "A", "DOMAIN-SUFFIX,y.example") // joins the list in front
+	p.want("own:2 own:1 A B")
+	add("own:4", "B", "DOMAIN-SUFFIX,y.example", "DOMAIN,z.example") // moves
+	goes("y.example", "B")
+	goes("x.a.example", "A")
+	add("own:5", "A", "DOMAIN-SUFFIX,y.example", "DOMAIN,z.example") // leaves nothing behind
+	p.want("own:5 own:2 own:1 A B")
+
+	// A service goes below single sites, but above everything else.
+	p.do("addCategory", "S", map[string]string{"kind": "reject"})
+	p.do("addSection", map[string]any{"id": "own:s", "category": "S", "rules": []string{"DOMAIN-SUFFIX,example"}, "before": "A"})
+	goes("y.example", "A")
+	goes("b.example", "S")
+}
+
+func TestMovingTheOnlySiteOfACategory(t *testing.T) {
+	p := newPage(t, "A")
+	p.do("addCategory", "site.example", map[string]string{"kind": "reject"})
+	p.do("addSites", "own:1", "site.example", []string{"DOMAIN-SUFFIX,site.example"}, p.order())
+	p.do("addSites", "own:2", "site.example", []string{"DOMAIN-SUFFIX,site.example"}, p.order())
+	p.want("own:1 A")
+	p.do("addSites", "own:3", "A", []string{"DOMAIN-SUFFIX,site.example"}, p.order())
+	p.want("own:3 A")
+	if len(p.cfg.Layers[0].Overlay.Categories) != 0 {
+		t.Fatalf("%+v", p.cfg.Layers[0].Overlay)
+	}
+}

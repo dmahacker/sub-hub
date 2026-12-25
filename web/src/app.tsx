@@ -5,6 +5,7 @@ import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, us
 import { ago, plain, sectionName } from './lib/format'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
+import { AdvancedPage } from './pages/advanced'
 import { DevicesPage } from './pages/devices'
 import { LayerPage } from './pages/layer'
 import { LinesPage } from './pages/lines'
@@ -85,7 +86,7 @@ function Tracks() {
 
 const pages = [
   { path: '/', label: '总览', icon: Map },
-  { path: '/sources', label: '来源', icon: CloudDownload },
+  { path: '/sources', label: '机场', icon: CloudDownload },
   { path: '/lines', label: '线路', icon: Waypoints },
   { path: '/traffic', label: '流量', icon: ListTree },
   { path: '/devices', label: '设备', icon: MonitorSmartphone },
@@ -124,7 +125,8 @@ function Frame({ me }: { me: Me }) {
           <Route path="/sources" element={<SourcesPage />} />
           <Route path="/lines" element={<LinesPage />} />
           <Route path="/traffic" element={<TrafficPage />} />
-          <Route path="/traffic/layers/:id" element={<LayerPage />} />
+          <Route path="/settings/advanced" element={<AdvancedPage />} />
+          <Route path="/settings/advanced/layers/:id" element={<LayerPage />} />
           <Route path="/devices" element={<DevicesPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -148,9 +150,9 @@ function FailedDevices() {
 function OpenProblems() {
   const draft = useDraft()
   const view = useView()
-  const count = view.data?.problems.length ?? 0
+  const count = view.data?.problems.filter((p) => p.blocking).length ?? 0
   if (!draft.data?.config.base.url || !count) return null
-  return <Notice kind="warn" action={<Link className="button" to="/traffic">去处理</Link>}>有 {count} 项规则改动需要处理。</Notice>
+  return <Notice kind="warn" action={<Link className="button" to="/traffic">去处理</Link>}>有 {count} 个问题需要处理，处理好设备才能收到更新。</Notice>
 }
 
 function PublishBar() {
@@ -170,8 +172,8 @@ function PublishBar() {
     <>
       <div className="publish" role="region" aria-label="未发布的改动">
         <div>
-          <span className="grow">{first ? '还没有发布过' : `${Math.max(1, count)} 处改动未发布`}</span>
-          <Button onClick={() => setOpen(true)}>查看</Button>
+          <span className="grow">{first ? '发布后，设备才能拿到订阅' : `${Math.max(1, count)} 处改动，发布后设备才会更新`}</span>
+          <Button onClick={() => setOpen(true)}>看看改了什么</Button>
           <Button kind="primary" busy={busy} onClick={() => void run()}>发布</Button>
         </div>
       </div>
@@ -227,7 +229,7 @@ function DeviceChanges({ d }: { d: DeviceSummary }) {
           ))}
         </div>
       )}
-      <p className="muted">{counts.length ? `${counts.join('，')}。` : d.targets.length || blocking.length ? '' : '没有变化。'}{others > 0 && `另有 ${others} 项提示，可在流量页查看。`}</p>
+      <p className="muted">{counts.length ? `${counts.join('，')}。` : d.targets.length || blocking.length ? '' : '没有变化。'}{others > 0 && `另有 ${others} 处旧改动可以在流量页清理。`}</p>
     </section>
   )
 }

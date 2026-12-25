@@ -4,7 +4,8 @@ import { useState, type ReactNode } from 'react'
 import { api } from '../lib/data'
 import { layerName, newId, plain, ruleParts, ruleText, sectionTitle, targetLabel } from '../lib/format'
 import { addCategory, addRule, addSection, disableSection, removeRule, replaceRule, restoreSection } from '../lib/overlay'
-import type { Config, Rule, Section, Target, View } from '../lib/types'
+import type { Config, Rule, Section, View } from '../lib/types'
+import { decode } from './editing'
 import { Button, Checkbox, Field, FormDialog, IconButton, Loading, Select, SelectField, TextField, type Option } from '../ui'
 
 export interface Editing {
@@ -17,13 +18,10 @@ export interface Editing {
   edit: (change: (c: Config, layer: string) => Config, message: string, show?: (v: View) => View) => Promise<boolean>
 }
 
-export const encode = (t: Target) => (t.kind === 'line' ? `line:${t.line}` : t.kind)
-export const decode = (v: string): Target => (v.startsWith('line:') ? { kind: 'line', line: v.slice(5) } : { kind: v as Target['kind'] })
-
 export function targetOptions(c: Config): Option[] {
   const fallback = targetLabel({ kind: 'default' }, c)
   return [
-    { value: 'default', label: fallback.text, color: fallback.color },
+    { value: 'default', label: `默认线路（${fallback.text}）`, color: fallback.color },
     ...c.lines.map((l) => ({ value: `line:${l.id}`, label: l.name, color: l.color })),
     { value: 'direct', label: '直连', separated: true },
     { value: 'reject', label: '拦截' },
@@ -148,7 +146,7 @@ function Rules({ s, e }: { s: Section; e: Editing }) {
   )
 }
 
-export function AddDialog({ v, e, onClose }: { v: View; e: Editing; onClose: () => void }) {
+export function AddSectionDialog({ v, e, onClose }: { v: View; e: Editing; onClose: () => void }) {
   const [category, setCategory] = useState('new')
   const [name, setName] = useState('')
   const [target, setTarget] = useState('default')
@@ -188,7 +186,7 @@ export function AddDialog({ v, e, onClose }: { v: View; e: Editing; onClose: () 
       </div>
       {kind === 'rules'
         ? <Field label="每行一条" hint="直接写域名表示该域名及其子域名，也可以写成 IP-CIDR,192.0.2.0/24,no-resolve 这样的完整格式。">{(id) => <textarea id={id} className="input" value={text} onChange={(ev) => setText(ev.target.value)} spellCheck={false} placeholder={'example.com\nDOMAIN-KEYWORD,example'} />}</Field>
-        : <TextField label="链接" type="url" value={url} onChange={setUrl} placeholder="https://…/rules.list" hint="ACL4SSR 的 .list 格式，会缓存在服务器上，和基础规则一起更新。" />}
+        : <TextField label="链接" type="url" value={url} onChange={setUrl} placeholder="https://…/rules.list" hint="ACL4SSR 的 .list 格式，会保存在服务器上，和规则库一起更新。" />}
       <SelectField label="位置" value={place} onChange={setPlace} options={[{ value: 'start', label: '最前面，优先匹配' }, { value: 'end', label: '最后，其他规则都没匹配到时才用' }]} hint="之后可以拖动调整。" />
     </FormDialog>
   )

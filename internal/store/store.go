@@ -30,7 +30,7 @@ const (
 var (
 	ErrNotFound  = errors.New("内容不存在")
 	ErrConflict  = errors.New("草稿已在别处修改")
-	ErrDuplicate = errors.New("前缀已被其他来源使用")
+	ErrDuplicate = errors.New("前缀已被其他机场使用")
 )
 
 const schema = `

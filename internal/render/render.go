@@ -159,9 +159,9 @@ func Build(in Input) (IR, []rules.Problem) {
 				}
 			}
 			if len(from) == 0 {
-				fail(object, "这条线路没有可用节点：还没有选择来源")
+				fail(object, "这条线路没有可用节点：还没有选择机场")
 			} else {
-				fail(object, "这条线路没有可用节点，请检查来源（%s）和筛选条件", strings.Join(from, "、"))
+				fail(object, "这条线路没有可用节点，请检查机场（%s）和筛选条件", strings.Join(from, "、"))
 			}
 			continue
 		}

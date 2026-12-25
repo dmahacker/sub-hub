@@ -402,6 +402,17 @@ func TestViewDoesNotSendAllRules(t *testing.T) {
 	if page.Total != 1 || page.Rules[0]["value"] != "ai.example" {
 		t.Fatalf("%+v", page)
 	}
+	all := decode[struct {
+		Total int              `json:"total"`
+		Rules []map[string]any `json:"rules"`
+	}](t, e.want(200, e.do("GET", "/api/view/rules?category=AI", nil)))
+	if all.Total != 1 || all.Rules[0]["section"] != id || all.Rules[0]["own"] != false {
+		t.Fatalf("%+v", all)
+	}
+	fates := decode[[]map[string]any](t, e.want(200, e.do("GET", "/api/view/fates?category=AI", nil)))
+	if len(fates) != 1 || fates[0]["count"] != float64(1) {
+		t.Fatalf("%+v", fates)
+	}
 	m := decode[map[string]any](t, e.want(200, e.do("GET", "/api/match?host=x.ai.example", nil)))
 	if m["category"] != "AI" {
 		t.Fatalf("%v", m)

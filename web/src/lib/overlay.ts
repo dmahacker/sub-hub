@@ -213,6 +213,68 @@ export function replaceRule(c: Config, layer: string, section: string, old: stri
   })
 }
 
+/** Puts sites into a category, ahead of all other rules: what was said last
+ * wins. Sites that other lists of this layer had before move here. `id` is used
+ * if a new list is needed; `order` lists the visible sections. */
+export function addSites(c: Config, layer: string, id: string, category: string, list: string[], order: string[]): Config {
+  const keys = list.map(ruleKey)
+  const o = c.layers.find((l) => l.id === layer)?.overlay ?? {}
+  const front = order[0] ? ownList(o, order[0]) : undefined
+  const joined = front?.category === category ? front : undefined
+  let next = joined
+    ? edit(c, layer, (x) => setOwnList(x, joined.id, [...list, ...(joined.rules ?? []).filter((r) => !keys.includes(ruleKey(r)))]))
+    : addSection(c, layer, { id, category, rules: list, ...(order[0] ? { before: order[0] } : {}) })
+  if (rules(o).some((r) => r.op === 'add' && keys.includes(ruleKey(r.rule)))) {
+    next = edit(next, layer, (x) => ({ ...x, rules: rules(x).filter((r) => r.op !== 'add' || !keys.includes(ruleKey(r.rule))) }))
+  }
+  let visible = joined ? order : [id, ...order]
+  for (const s of sections(o)) {
+    if (s.op !== 'add' || s.url || s.id === (joined?.id ?? id)) continue
+    for (const key of keys) {
+      const now = next.layers.find((l) => l.id === layer)!.overlay
+      const old = ownList(now, s.id)?.rules?.find((r) => ruleKey(r) === key)
+      if (old) next = removeRule(next, layer, s.id, old, visible)
+    }
+    if (!ownList(next.layers.find((l) => l.id === layer)!.overlay, s.id)) visible = visible.filter((x) => x !== s.id)
+  }
+  return next
+}
+
+/** Like addSites for any rules. Those about countries go last: they would decide
+ * about nearly everything if they came first. */
+export function addRules(c: Config, layer: string, id: string, category: string, list: string[], order: string[]): Config {
+  const country = list.filter((r) => r.startsWith('GEOIP,'))
+  const rest = list.filter((r) => !country.includes(r))
+  if (rest.length) c = addSites(c, layer, id, category, rest, order)
+  return country.length ? addSection(c, layer, { id: `${id}-geo`, category, rules: country }) : c
+}
+
+/** Sends the final category to a target. What had no choice of its own stays
+ * where it is; new categories follow the final one from now on. */
+export function setFinal(c: Config, layer: string, final: string, target: Target, byDefault: string[]): Config {
+  const next = setTargets(c, layer, [final], target)
+  if (target.kind !== 'line' || target.line === c.defaultLine) return next
+  const stay = byDefault.filter((name) => name !== final)
+  return { ...(c.defaultLine && stay.length ? setTargets(next, layer, stay, { kind: 'line', line: c.defaultLine }) : next), defaultLine: target.line! }
+}
+
+/** Sends everything that uses a line elsewhere, so that it can be deleted.
+ * `byDefault` names the categories that only follow the default line. */
+export function replaceLine(c: Config, id: string, target: Target, layer: string, byDefault: string[]): Config {
+  const others = c.lines.filter((l) => l.id !== id)
+  let next: Config = {
+    ...c,
+    layers: c.layers.map((l) => (l.overlay.categories?.some((x) => x.target?.line === id)
+      ? { ...l, overlay: { ...l.overlay, categories: l.overlay.categories.map((x) => (x.target?.line === id ? { ...x, target } : x)) } }
+      : l)),
+  }
+  if (c.defaultLine === id) {
+    next = { ...next, defaultLine: target.kind === 'line' ? target.line! : (others[0]?.id ?? '') }
+    if (target.kind !== 'line' && layer) next = setTargets(next, layer, byDefault, target)
+  }
+  return { ...next, lines: next.lines.filter((l) => l.id !== id) }
+}
+
 /** Resolves a problem that the server traced back to one change of a layer. */
 export function dropStale(c: Config, layer: string, p: Problem): Config {
   const change = p.change
@@ -227,6 +289,12 @@ export function dropStale(c: Config, layer: string, p: Problem): Config {
     const left = change.fix === 'rule' ? s.rules?.filter((r) => r !== change.rule) : undefined
     return { ...o, sections: left?.length || (left && s.url) ? sections(o).with(at, { ...s, rules: left }) : sections(o).toSpliced(at, 1) }
   })
+}
+
+/** Resolves all of them. Later entries go first, so that indexes stay valid. */
+export function dropAllStale(c: Config, problems: Problem[]): Config {
+  return problems.filter((p) => p.layer && p.change).sort((a, b) => b.change!.index - a.change!.index)
+    .reduce((x, p) => dropStale(x, p.layer!, p), c)
 }
 
 function listChanges(a: unknown[] | null | undefined, b: unknown[] | null | undefined): number {

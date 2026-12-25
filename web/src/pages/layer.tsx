@@ -7,7 +7,8 @@ import { plain, ruleParts, sectionTitle } from '../lib/format'
 import { addRule, disableCategory, disableSection, enableCategory, enableSection, removeRule, replaceRule, restoreCategory, restoreSection, setTargets } from '../lib/overlay'
 import type { Config, Layer, Overlay } from '../lib/types'
 import { Button, Loading, Notice, PageHeader, Select } from '../ui'
-import { AddDialog, decode, encode, RuleForm, RuleRow, targetOptions, type Editing } from './sections'
+import { decode, encode } from './editing'
+import { AddSectionDialog, RuleForm, RuleRow, targetOptions, type Editing } from './sections'
 
 /** Everything one layer changes, as a list or as text. */
 export function LayerPage() {
@@ -19,7 +20,7 @@ export function LayerPage() {
   const l = c.layers.find((x) => x.id === id && !x.feed)
   return (
     <>
-      <p><Link className="back" to="/traffic?tab=rules"><ArrowLeft size={15} aria-hidden />规则来源</Link></p>
+      <p><Link className="back" to="/settings/advanced?tab=rules"><ArrowLeft size={15} aria-hidden />规则库和规则层</Link></p>
       {!l ? <Notice kind="warn">这一层已被删除，或不能在页面上编辑。</Notice> : (
         <>
           <PageHeader title={l.name}>这里是这一层记录的全部改动，发布后对使用它的设备生效。</PageHeader>
@@ -43,7 +44,7 @@ function Changes({ l, c }: { l: Layer; c: Config }) {
   const ids = c.layers.slice(0, at + 1).map((x) => x.id)
   const below = useView(ids.slice(0, -1))
   const view = useView(ids)
-  if (!c.base.url) return <Notice>还没有选择基础规则。</Notice>
+  if (!c.base.url) return <Notice>还没有选择规则库。</Notice>
   if (!below.data || !view.data) return <Loading error={below.error ?? view.error} />
   const e: Editing = {
     c, layers: ids, layer: l.id, readOnly: false, above: [], order: view.data.sections.map((s) => s.id),
@@ -57,9 +58,9 @@ function Changes({ l, c }: { l: Layer; c: Config }) {
         <span className="grow" />
         <Button kind="primary" onClick={() => setAdding(true)}><Plus size={16} aria-hidden />新增规则</Button>
       </div>
-      {!groups.length && <p className="muted">{q ? '没有找到。这里只搜索这一层的改动，不包括基础规则。' : '还没有改动。'}</p>}
+      {!groups.length && <p className="muted">{q ? '没有找到。这里只搜索这一层的改动，不包括规则库。' : '还没有改动。'}</p>}
       {groups.map((g) => <Group key={g.name} g={g} e={e} />)}
-      {adding && <AddDialog v={view.data} e={e} onClose={() => setAdding(false)} />}
+      {adding && <AddSectionDialog v={view.data} e={e} onClose={() => setAdding(false)} />}
     </>
   )
 }
@@ -73,7 +74,7 @@ function Group({ g, e }: { g: CategoryChange; e: Editing }) {
       <header className="inline">
         <h2>{name}</h2>
         {g.added && <span className="tag">这一层新建的分类</span>}
-        {!g.name && <span className="muted small">基础规则更新后，这些改动不再生效。</span>}
+        {!g.name && <span className="muted small">规则库更新后，这些改动不再生效。</span>}
         <span className="grow" />
         {g.target && <Select label={`${name} 走哪里`} value={options.some((o) => o.value === value) ? value : ''} placeholder="线路不存在" options={options} onChange={(t) => void e.edit((c, layer) => setTargets(c, layer, [g.name], decode(t)), `已修改 ${name} 的去向`)} />}
         {g.target && !g.added && <Button kind="quiet" onClick={() => void e.edit((c, layer) => restoreCategory(c, layer, g.name), `已还原 ${name} 的去向`)}>还原去向</Button>}

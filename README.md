@@ -3,8 +3,8 @@
 自己部署、单用户使用的 mihomo（Clash）订阅聚合服务。
 
 - 多个机场的节点缓存在服务器上，手动或定时更新。设备拉取订阅时只读缓存，不会去连机场。
-- 把机场组合成“线路”，在页面上决定什么流量走哪条线路。
-- 以 ACL4SSR 格式的规则为基础，叠加一层或多层自己的改动。基础规则更新后，改动仍然有效。
+- 把机场组合成“线路”，在页面上拖动分类，决定什么流量走哪条线路。常见服务可以直接选，网站粘贴网址即可。
+- 以 ACL4SSR 格式的规则库为基础，自己的改动单独保存，规则库更新后仍然有效。需要时可以叠加多层。
 - 每台设备一个固定的订阅链接，以后改机场和分流都不用换。
 
 它不运行代理，流量不经过它。
@@ -65,7 +65,7 @@ hub.example.com {
 
 ## 覆盖文件
 
-规则层可以写成文件，通过链接订阅或导入。在页面上编辑的层也能导出成这种格式。
+规则层在“设置 › 高级”里管理，可以写成文件，通过链接订阅或导入。在页面上编辑的层也能导出成这种格式。
 
 ```yaml
 version: 1
@@ -86,7 +86,7 @@ rules:
   - {op: remove, section: "https://…/ProxyGFWlist.list#1", rule: "DOMAIN-KEYWORD,github"}
 ```
 
-基础规则里的规则段用“文件链接#第几次出现”表示。
+规则库里的规则段用“文件链接#第几次出现”表示。
 
 ## 开发
 
@@ -101,6 +101,8 @@ cd web && pnpm dev               # 前端，接口转发到 127.0.0.1:8080
 ## 许可
 
 本项目链接了 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35（GPL-3.0）。分发本程序时需要遵守 GPL-3.0。
+
+页面上可选的服务，域名来自 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)，由服务器在使用时下载，不随程序分发。
 
 `internal/rules/testdata/acl4ssr` 是 [ACL4SSR](https://github.com/ACL4SSR/ACL4SSR) 的原始文件，仅用于测试，许可见该目录下的 `LICENCE`。
 

@@ -94,7 +94,7 @@ export function changeDraft(change: (c: Config) => Config, message?: string): Pr
       if (e instanceof ApiError && e.status === 409) {
         await queries.invalidateQueries({ queryKey: ['draft'] })
         refresh()
-        toast({ text: '草稿已在别处修改，已载入最新内容，请重新操作一次', error: true })
+        toast({ text: '配置已在别处修改，已载入最新内容，请重新操作一次', error: true })
       } else {
         toast({ text: (e as Error).message, error: true })
       }

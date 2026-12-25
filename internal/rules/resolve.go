@@ -144,7 +144,7 @@ func (r *resolver) section(id string) int {
 func (r *resolver) file(layer, id, url string) []Rule {
 	f, ok := r.in.Files[url]
 	if !ok {
-		r.Problems = append(r.Problems, Problem{Layer: layer, Object: id, Message: fmt.Sprintf("规则文件 %s 还没有下载成功，原因见“规则来源”", path.Base(url)), Blocking: true})
+		r.Problems = append(r.Problems, Problem{Layer: layer, Object: id, Message: fmt.Sprintf("规则文件 %s 还没有下载成功", path.Base(url)), Blocking: true})
 	}
 	return slices.Clone(f.Rules)
 }
@@ -340,6 +340,6 @@ func (r *resolver) checkTargets() {
 		needDefault = needDefault || c.Target.Kind == model.ToDefault
 	}
 	if needDefault && !slices.ContainsFunc(r.in.Lines, func(l model.Line) bool { return l.ID == r.in.DefaultLine }) {
-		r.Problems = append(r.Problems, Problem{Object: "默认线路", Message: "还没有选择默认线路，或它已被删除", Blocking: true})
+		r.Problems = append(r.Problems, Problem{Object: "默认线路", Message: "还没有线路，请先新建一条", Blocking: true})
 	}
 }

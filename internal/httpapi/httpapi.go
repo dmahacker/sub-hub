@@ -78,6 +78,7 @@ func (s *server) routes() []struct {
 		{"GET /api/published", s.published},
 		{"GET /api/view", s.view},
 		{"GET /api/view/rules", s.viewRules},
+		{"GET /api/view/fates", s.viewFates},
 		{"GET /api/match", s.match},
 		{"GET /api/summary", s.summary},
 		{"POST /api/publish", s.publish},
@@ -183,7 +184,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		code = http.StatusNotFound
 	case errors.Is(err, store.ErrConflict):
-		code, message = http.StatusConflict, "草稿已在别处修改，请重新载入后再改"
+		code, message = http.StatusConflict, "配置已在别处修改，请重新载入后再改"
 	case errors.As(err, &pathErr), strings.Contains(message, "SQLITE"), strings.Contains(message, "sql:"):
 		s.Log.Error("request failed", "route", chi.RouteContext(r.Context()).RoutePattern(), "error", err)
 		code, message = http.StatusInternalServerError, "服务器内部错误，详情见日志"
@@ -512,7 +513,21 @@ func (s *server) view(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// viewRules returns one page of the rules of a section.
+// viewFates tells where the sites of a category would go without it.
+func (s *server) viewFates(w http.ResponseWriter, r *http.Request) error {
+	layers, err := s.layers(r)
+	if err != nil {
+		return err
+	}
+	v, err := s.Service.View(layers)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, rules.Fates(v, r.URL.Query().Get("category")))
+	return nil
+}
+
+// viewRules returns one page of the rules of a section or a whole category.
 func (s *server) viewRules(w http.ResponseWriter, r *http.Request) error {
 	layers, err := s.layers(r)
 	if err != nil {
@@ -523,15 +538,23 @@ func (s *server) viewRules(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	q := r.URL.Query()
-	at := slices.IndexFunc(v.Sections, func(sec rules.Section) bool { return sec.ID == q.Get("section") })
-	if at < 0 {
-		return store.ErrNotFound
+	var list []rules.Listed
+	if q.Has("category") {
+		list = rules.ListRules(v, q.Get("category"))
+	} else {
+		at := slices.IndexFunc(v.Sections, func(sec rules.Section) bool { return sec.ID == q.Get("section") })
+		if at < 0 {
+			return store.ErrNotFound
+		}
+		for _, rule := range v.Sections[at].Rules {
+			list = append(list, rules.Listed{Rule: rule, Section: v.Sections[at].ID})
+		}
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	const size = 200
-	page, total := []rules.Rule{}, 0
-	for _, rule := range v.Sections[at].Rules {
+	page, total := []rules.Listed{}, 0
+	for _, rule := range list {
 		if search != "" && !strings.Contains(strings.ToLower(rule.String()), search) {
 			continue
 		}

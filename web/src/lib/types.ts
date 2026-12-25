@@ -77,7 +77,8 @@ export interface View {
   skipped: Record<string, number>
   problems: Problem[]
 }
-export interface Rule { type: string; value: string; noResolve?: boolean; origin?: string }
+export interface Rule { type: string; value: string; noResolve?: boolean; origin?: string; section: string; also?: string[]; own: boolean; now?: string }
+export interface Fate { category: string; target: Target; count: number }
 export interface Match {
   host: string
   rule: string
