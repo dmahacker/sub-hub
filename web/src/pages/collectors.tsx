@@ -98,7 +98,7 @@ function Collector({ instance }: { instance: Instance }) {
   const [dialog, setDialog] = useState<'edit' | 'enable' | 'clear' | 'delete' | null>(null)
   const close = () => setDialog(null)
   const [disable, busy] = useAction(async () => {
-    await api('PUT', endpoint(instance), { name: instance.name, enabled: false, mode: collectorMode(instance) })
+    await api('PUT', endpoint(instance), { name: instance.name, enabled: false })
     await saved('已停用，历史仍可查询')
   })
   const [remove] = useAction(async () => {

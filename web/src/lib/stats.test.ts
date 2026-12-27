@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createElement } from 'react'
+import { createElement, type MouseEvent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
-import { CollectorForm, CollectorStatus } from '../pages/collectors'
+import { CollectorForm, CollectorStatus, CollectorsPage } from '../pages/collectors'
 import { StatsPage, StatsResults } from '../pages/stats'
+import * as ui from '../ui'
+import * as data from './data'
+import * as notifications from './toast'
 import { fullTime } from './format'
 import {
   collectorBodies, collectorRequirements, controllerAddress, customRange, explore, initialView, observation, queryBody, timeRange, trendPath,
@@ -141,6 +144,23 @@ describe('collector settings', () => {
     expect(collectorBodies({ ...form, mode }, 'one')).toEqual({
       test: { id: 'one', mode }, save: { name: 'home', enabled: true, mode },
     })
+  })
+
+  it('disables without overwriting a mode changed in another tab since the last poll', async () => {
+    const client = new QueryClient()
+    client.setQueryData(['collectors'], { instances: [{ ...offline, mode: 'snapshot' }], sizeBytes: 0, retentionDays: 35 })
+    const buttons = vi.spyOn(ui, 'Button')
+    const api = vi.spyOn(data, 'api').mockResolvedValue(undefined)
+    const toast = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    try {
+      renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(CollectorsPage))))
+      const disable = buttons.mock.calls.find(([props]) => props.children === '停用')![0]
+      disable.onClick!({} as MouseEvent<HTMLButtonElement>)
+      await vi.waitFor(() => expect(toast).toHaveBeenCalled())
+      expect(api).toHaveBeenCalledExactlyOnceWith('PUT', `/stats/instances/${offline.id}`, { name: offline.name, enabled: false })
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it('requires a nonblank native secret even when disabled, and only reuses a saved one on empty input', () => {
