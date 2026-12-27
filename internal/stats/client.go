@@ -171,24 +171,7 @@ func (c *Client) Test(ctx context.Context) error {
 }
 
 func (c *Client) get(ctx context.Context, path string, view any) error {
-	endpoint := "http" + strings.TrimPrefix(c.origin, "ws") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return ErrInvalidAddress
-	}
-	req.Header = c.header.Clone()
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return controllerError(ctx, nil)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return controllerError(ctx, resp)
-	}
-	if resp.ContentLength > maxViewBytes {
-		return ErrTooLarge
-	}
-	data, err := readControllerData(ctx, resp.Body, maxViewBytes)
+	data, err := c.getData(ctx, path, maxViewBytes)
 	if err != nil {
 		return err
 	}
@@ -196,6 +179,27 @@ func (c *Client) get(ctx context.Context, path string, view any) error {
 		return ErrIncompatible
 	}
 	return ctx.Err()
+}
+
+func (c *Client) getData(ctx context.Context, path string, limit int64) ([]byte, error) {
+	endpoint := "http" + strings.TrimPrefix(c.origin, "ws") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, ErrInvalidAddress
+	}
+	req.Header = c.header.Clone()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, controllerError(ctx, nil)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, controllerError(ctx, resp)
+	}
+	if resp.ContentLength > limit {
+		return nil, ErrTooLarge
+	}
+	return readControllerData(ctx, resp.Body, limit)
 }
 
 func (c *Client) proxies(ctx context.Context) (ProxyView, error) {
