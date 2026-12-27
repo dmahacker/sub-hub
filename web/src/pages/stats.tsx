@@ -19,6 +19,15 @@ function TrafficDot({ dimension, value }: { dimension: Dimension; value: string 
   if (value === ':missing' || (dimension === 'outbound' && value === 'v:unknown')) return <Dot color="slate" />
   return null
 }
+
+function trafficLabel(dimension: Dimension, { key, label }: Pick<Row, 'key' | 'label'>) {
+  // A user-defined name can match a special group, even on a different page.
+  if (key.startsWith('v:') && dimension !== 'outbound' && ['直连', '自建节点', '未识别'].includes(label)) {
+    return `${label}（${dimensions[dimension]}）`
+  }
+  return label
+}
+
 function percent(ratio: number) {
   if (ratio > 0 && ratio < 0.001) return '<0.1%'
   if (ratio < 1 && ratio > 0.999) return '>99.9%'
@@ -78,7 +87,7 @@ function Explorer({ instances }: { instances: Instance[] }) {
           {view.filters.map(f => (
             <Button key={`${f.dimension}:${f.key}`} className="stats-filter" onClick={() => change({ remove: f })}>
               <TrafficDot dimension={f.dimension} value={f.key} />
-              <span>{dimensions[f.dimension]} · {f.label}</span><X size={14} aria-label="移除" />
+              <span>{dimensions[f.dimension]} · {trafficLabel(f.dimension, f)}</span><X size={14} aria-label="移除" />
             </Button>
           ))}
           <Button kind="quiet" onClick={() => change({ clear: true })}>清空筛选</Button>
@@ -251,16 +260,17 @@ function Breakdown({ view, result, change }: { view: View; result: Result; chang
           <thead><tr><th>{dimensions[groupBy]}</th><th>下载</th><th>上传</th><th>合计</th><th>占{view.filters.length ? '匹配量' : '总量'}</th></tr></thead>
           <tbody>{rows.map(row => {
             const share = amount ? total(row) / amount : 0
+            const label = trafficLabel(groupBy, row)
             return (
               <tr key={row.key} onClick={() => apply(row)}>
                 <td><div className="inline">
                   {groupBy !== 'instance' && <span onClick={e => e.stopPropagation()}>
-                    <Checkbox label={`选择${row.label}`} checked={pending.some(f => f.key === row.key)} onChange={checked => change({
+                    <Checkbox label={`选择${label}`} checked={pending.some(f => f.key === row.key)} onChange={checked => change({
                       pending: checked ? [...pending, { dimension: groupBy, key: row.key, label: row.label }] : pending.filter(f => f.key !== row.key),
                     })} />
                   </span>}
                   <TrafficDot dimension={groupBy} value={row.key} />
-                  <button className="grow break" title={`筛选${dimensions[groupBy]}`}>{row.label}</button>
+                  <button className="grow break" title={`筛选${dimensions[groupBy]}`}>{label}</button>
                 </div></td>
                 <td>{bytes(row.download)}</td><td>{bytes(row.upload)}</td><td><strong>{bytes(total(row))}</strong></td>
                 <td><span className="stats-share"><i style={{ width: `${share * 100}%` }} /></span>{percent(share)}</td>

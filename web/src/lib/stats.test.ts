@@ -207,6 +207,9 @@ it('distinguishes special traffic rows from identically named providers by key',
   const html = renderToStaticMarkup(createElement(StatsResults, { result, view, instances: [offline], change: () => {} }))
   const body = html.split('<tbody>')[1].split('</tbody>')[0]
   expect(body.match(/data-color="[^"]+"/g)).toEqual(['data-color="sage"', 'data-color="blue"', 'data-color="slate"'])
+  expect(body).toContain('aria-label="选择直连"')
+  expect(body).toContain('aria-label="选择直连（机场）"')
+  expect(body).toContain('>直连（机场）</button>')
   const add = rows.slice(0, 2).map(row => ({ ...row, dimension: 'provider' as const }))
   expect(queryBody(explore(view, { add }), now).filters).toEqual({ provider: [':direct', ':own'] })
 })
