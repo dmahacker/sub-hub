@@ -2,6 +2,8 @@ package stats
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,10 +13,11 @@ type controller interface {
 	Stream(context.Context, func(Frame) error) error
 	Inspect(context.Context, bool) (ProxyView, RuleView, error)
 	Test(context.Context) error
+	Minutes(context.Context, nativeCursor) (nativePage, error)
 }
 
-// Manager serializes settings changes, not collection. A one-frame test may
-// run alongside the existing stream; a failed test must not interrupt it.
+// Manager serializes settings changes, not collection. Testing a target mode
+// may run alongside the existing worker; a failed test must not interrupt it.
 type Manager struct {
 	db                             *DB
 	lookup                         Lookup
@@ -60,6 +63,8 @@ func (m *Manager) Run(ctx context.Context) {
 
 	var retry backoff
 	for ctx.Err() == nil {
+		// A settings change may have joined a worker for a final native poll.
+		m.changes.Lock()
 		m.mu.Lock()
 		instances, err := m.db.Instances(ctx)
 		for _, in := range instances {
@@ -68,6 +73,7 @@ func (m *Manager) Run(ctx context.Context) {
 			}
 		}
 		m.mu.Unlock()
+		m.changes.Unlock()
 		if err == nil {
 			break
 		}
@@ -145,6 +151,17 @@ func (m *Manager) List(ctx context.Context) ([]InstanceStatus, error) {
 			}
 			c.mu.Unlock()
 		}
+		if in.Mode == ModeNative {
+			state, err := m.db.NativeState(ctx, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			s.LastSealedAt = optionalTime(state.Cursor.To)
+			switch state.Gap {
+			case "restart", "expired", "clock":
+				s.LastGap, s.LastGapAt = state.Gap, optionalTime(state.GapAt)
+			}
+		}
 		out = append(out, s)
 	}
 	return out, nil
@@ -158,6 +175,14 @@ func optionalTime(t time.Time) *time.Time {
 }
 
 func (m *Manager) Test(ctx context.Context, id, address string, secret *string) error {
+	return m.TestMode(ctx, id, address, secret, "")
+}
+
+func validCollectionMode(mode, key string) bool {
+	return mode == ModeSnapshot || (mode == ModeNative && strings.TrimSpace(key) != "")
+}
+
+func (m *Manager) TestMode(ctx context.Context, id, address string, secret *string, mode string) error {
 	if (id == "") == (address == "") {
 		return ErrInvalidInstance
 	}
@@ -168,6 +193,9 @@ func (m *Manager) Test(ctx context.Context, id, address string, secret *string) 
 			return err
 		}
 		address = in.Address
+		if mode == "" {
+			mode = in.Mode
+		}
 		if secret == nil {
 			key, err = m.db.Secret(ctx, id)
 			if err != nil {
@@ -177,6 +205,12 @@ func (m *Manager) Test(ctx context.Context, id, address string, secret *string) 
 	}
 	if secret != nil {
 		key = *secret
+	}
+	if mode == "" {
+		mode = ModeSnapshot
+	}
+	if !validCollectionMode(mode, key) {
+		return ErrInvalidInstance
 	}
 	client, err := m.controller(address, key)
 	if err != nil {
@@ -188,10 +222,14 @@ func (m *Manager) Test(ctx context.Context, id, address string, secret *string) 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if mode == ModeNative {
+		_, err := client.Minutes(ctx, nativeCursor{})
+		return err
+	}
 	return client.Test(ctx)
 }
 
-func (m *Manager) preflight(ctx context.Context, id, address, secret string) error {
+func (m *Manager) preflight(ctx context.Context, id, address, secret, mode string) error {
 	instances, err := m.db.Instances(ctx)
 	if err != nil {
 		return err
@@ -201,24 +239,31 @@ func (m *Manager) preflight(ctx context.Context, id, address, secret string) err
 			return ErrInvalidInstance
 		}
 	}
-	return m.Test(ctx, "", address, &secret)
+	return m.TestMode(ctx, "", address, &secret, mode)
 }
 
 func (m *Manager) Create(ctx context.Context, name, address, secret string, enabled bool) error {
+	return m.CreateMode(ctx, name, address, secret, enabled, ModeSnapshot)
+}
+
+func (m *Manager) CreateMode(ctx context.Context, name, address, secret string, enabled bool, mode string) error {
+	if mode == "" {
+		mode = ModeSnapshot
+	}
 	address, err := NormalizeAddress(address)
-	if err != nil || !validName(name) {
+	if err != nil || !validName(name) || !validCollectionMode(mode, secret) {
 		return ErrInvalidInstance
 	}
 	m.changes.Lock()
 	defer m.changes.Unlock()
 	if enabled {
-		if err := m.preflight(ctx, "", address, secret); err != nil {
+		if err := m.preflight(ctx, "", address, secret, mode); err != nil {
 			return err
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	in, err := m.db.CreateInstance(ctx, name, address, secret, enabled)
+	in, err := m.db.CreateInstanceMode(ctx, name, address, secret, enabled, mode)
 	if err == nil {
 		m.start(in)
 	}
@@ -226,6 +271,10 @@ func (m *Manager) Create(ctx context.Context, name, address, secret string, enab
 }
 
 func (m *Manager) Update(ctx context.Context, id, name string, enabled bool, secret *string) error {
+	return m.UpdateMode(ctx, id, name, enabled, secret, "")
+}
+
+func (m *Manager) UpdateMode(ctx context.Context, id, name string, enabled bool, secret *string, mode string) error {
 	if !validName(name) {
 		return ErrInvalidInstance
 	}
@@ -235,52 +284,74 @@ func (m *Manager) Update(ctx context.Context, id, name string, enabled bool, sec
 	if err != nil {
 		return err
 	}
-	if enabled && (!in.Enabled || secret != nil) {
-		key, err := m.db.Secret(ctx, id)
-		if err != nil {
+	if mode == "" {
+		mode = in.Mode
+	}
+	key, err := m.db.Secret(ctx, id)
+	if err != nil {
+		return err
+	}
+	changed := secret != nil && key != *secret
+	if changed {
+		key = *secret
+	}
+	if !validCollectionMode(mode, key) {
+		return ErrInvalidInstance
+	}
+	if enabled && (!in.Enabled || changed || mode != in.Mode) {
+		if err := m.preflight(ctx, id, in.Address, key, mode); err != nil {
 			return err
 		}
-		changed := secret != nil && key != *secret
-		if changed {
-			key = *secret
-		}
-		if !in.Enabled || changed {
-			if err := m.preflight(ctx, id, in.Address, key); err != nil {
-				return err
-			}
+	} else if !enabled && mode != in.Mode {
+		if err := m.TestMode(ctx, "", in.Address, &key, mode); err != nil {
+			return err
 		}
 	}
-	return m.replace(id, func() (Instance, error) { return m.db.UpdateInstance(ctx, id, name, enabled, secret) }, false)
+	return m.replace(id, func(old *collector) (Instance, error) {
+		if old != nil && mode != in.Mode && old.hasPending() {
+			return Instance{}, errors.New("traffic snapshot flush failed")
+		}
+		if in.Mode == ModeNative && in.Enabled && (!enabled || mode != in.Mode) {
+			// Never hold the status lock across controller I/O. changes prevents
+			// another settings change or startup from replacing this worker.
+			m.mu.Unlock()
+			flush, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if old == nil {
+				old = &collector{manager: m, instance: in}
+			}
+			old.syncNative(flush)
+			cancel()
+			m.mu.Lock()
+		}
+		return m.db.UpdateInstanceMode(ctx, id, name, enabled, secret, mode)
+	}, mode != in.Mode || (mode == ModeNative && enabled != in.Enabled))
 }
 
 func (m *Manager) Clear(ctx context.Context, id string) error {
 	m.changes.Lock()
 	defer m.changes.Unlock()
-	return m.replace(id, func() (Instance, error) {
-		in, err := m.db.Instance(ctx, id)
-		if err != nil {
+	return m.replace(id, func(*collector) (Instance, error) {
+		if err := m.db.Clear(ctx, id); err != nil {
 			return Instance{}, err
 		}
-		in.Generation++
-		in.Sequence, in.LastCommit = 0, nil
-		return in, m.db.Clear(ctx, id)
+		return m.db.Instance(context.WithoutCancel(ctx), id)
 	}, true)
 }
 
 func (m *Manager) Delete(ctx context.Context, id string) error {
 	m.changes.Lock()
 	defer m.changes.Unlock()
-	return m.replace(id, func() (Instance, error) { return Instance{}, m.db.DeleteInstance(ctx, id) }, true)
+	return m.replace(id, func(*collector) (Instance, error) { return Instance{}, m.db.DeleteInstance(ctx, id) }, true)
 }
 
-func (m *Manager) replace(id string, write func() (Instance, error), discard bool) error {
+func (m *Manager) replace(id string, write func(*collector) (Instance, error), discard bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old := m.collectors[id]
 	if old != nil {
 		old.stop()
 	}
-	in, err := write()
+	in, err := write(old)
 	if err != nil {
 		if old != nil {
 			m.start(old.instance)

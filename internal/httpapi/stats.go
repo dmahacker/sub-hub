@@ -18,9 +18,9 @@ import (
 // a controller before enabling collection. Historical queries only need the DB.
 type StatsManager interface {
 	List(ctx context.Context) ([]stats.InstanceStatus, error)
-	Create(ctx context.Context, name, address, secret string, enabled bool) error
-	Update(ctx context.Context, id, name string, enabled bool, secret *string) error
-	Test(ctx context.Context, id, address string, secret *string) error
+	CreateMode(ctx context.Context, name, address, secret string, enabled bool, mode string) error
+	UpdateMode(ctx context.Context, id, name string, enabled bool, secret *string, mode string) error
+	TestMode(ctx context.Context, id, address string, secret *string, mode string) error
 	Clear(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
 }
@@ -52,6 +52,8 @@ func statsError(err error) error {
 		return httpError{http.StatusBadGateway, "控制器鉴权失败，请检查密钥"}
 	case errors.Is(err, stats.ErrOffline):
 		return httpError{http.StatusBadGateway, "无法连接控制器"}
+	case errors.Is(err, stats.ErrInvalidPage):
+		return httpError{http.StatusBadGateway, "控制器分钟统计数据不合法"}
 	case errors.Is(err, stats.ErrIncompatible):
 		return httpError{http.StatusBadGateway, "控制器响应格式不兼容"}
 	default:
@@ -101,12 +103,26 @@ func (s *server) statsInstances(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// Only omission selects the compatibility default. Never silently treat an
+// invalid mode as a request for the high-frequency snapshot collector.
+type statsMode string
+
+func (m *statsMode) UnmarshalJSON(data []byte) error {
+	var mode string
+	if json.Unmarshal(data, &mode) != nil || (mode != stats.ModeNative && mode != stats.ModeSnapshot) {
+		return stats.ErrInvalidInstance
+	}
+	*m = statsMode(mode)
+	return nil
+}
+
 func (s *server) createStatsInstance(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name    string `json:"name"`
-		Address string `json:"address"`
-		Secret  string `json:"secret"`
-		Enabled *bool  `json:"enabled"`
+		Name    string    `json:"name"`
+		Address string    `json:"address"`
+		Secret  string    `json:"secret"`
+		Enabled *bool     `json:"enabled"`
+		Mode    statsMode `json:"mode"`
 	}
 	if err := readStats(w, r, &in); err != nil {
 		return err
@@ -114,14 +130,15 @@ func (s *server) createStatsInstance(w http.ResponseWriter, r *http.Request) err
 	if in.Enabled == nil {
 		return statsError(stats.ErrInvalidInstance)
 	}
-	return statsWrite(w, s.StatsManager.Create(r.Context(), in.Name, in.Address, in.Secret, *in.Enabled))
+	return statsWrite(w, s.StatsManager.CreateMode(r.Context(), in.Name, in.Address, in.Secret, *in.Enabled, string(in.Mode)))
 }
 
 func (s *server) updateStatsInstance(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name    string  `json:"name"`
-		Secret  *string `json:"secret"`
-		Enabled *bool   `json:"enabled"`
+		Name    string    `json:"name"`
+		Secret  *string   `json:"secret"`
+		Enabled *bool     `json:"enabled"`
+		Mode    statsMode `json:"mode"`
 	}
 	if err := readStats(w, r, &in); err != nil {
 		return err
@@ -129,14 +146,15 @@ func (s *server) updateStatsInstance(w http.ResponseWriter, r *http.Request) err
 	if in.Enabled == nil {
 		return statsError(stats.ErrInvalidInstance)
 	}
-	return statsWrite(w, s.StatsManager.Update(r.Context(), chi.URLParam(r, "id"), in.Name, *in.Enabled, in.Secret))
+	return statsWrite(w, s.StatsManager.UpdateMode(r.Context(), chi.URLParam(r, "id"), in.Name, *in.Enabled, in.Secret, string(in.Mode)))
 }
 
 func (s *server) testStatsInstance(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		ID      string  `json:"id"`
-		Address string  `json:"address"`
-		Secret  *string `json:"secret"`
+		ID      string    `json:"id"`
+		Address string    `json:"address"`
+		Secret  *string   `json:"secret"`
+		Mode    statsMode `json:"mode"`
 	}
 	if err := readStats(w, r, &in); err != nil {
 		return err
@@ -144,7 +162,7 @@ func (s *server) testStatsInstance(w http.ResponseWriter, r *http.Request) error
 	if (in.ID == "") == (in.Address == "") {
 		return statsError(stats.ErrInvalidInstance)
 	}
-	return statsWrite(w, s.StatsManager.Test(r.Context(), in.ID, in.Address, in.Secret))
+	return statsWrite(w, s.StatsManager.TestMode(r.Context(), in.ID, in.Address, in.Secret, string(in.Mode)))
 }
 
 func (s *server) clearStatsInstance(w http.ResponseWriter, r *http.Request) error {

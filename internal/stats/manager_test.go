@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -203,6 +204,7 @@ func TestManagerBackgroundStream(t *testing.T) {
 // The fake controller runs on synctest's clock, including reconnect and expiry.
 type managerController struct {
 	frames                     chan Frame
+	minutes                    func(context.Context, nativeCursor) (nativePage, error)
 	inspect                    func(context.Context, bool) (ProxyView, RuleView, error)
 	streamError                error
 	streams, active, maxActive atomic.Int32
@@ -512,6 +514,144 @@ func TestManagerConcurrentChanges(t *testing.T) {
 }
 
 func (c *managerController) Test(context.Context) error { return nil }
+
+func (c *managerController) Minutes(ctx context.Context, cur nativeCursor) (nativePage, error) {
+	return c.minutes(ctx, cur)
+}
+
+func TestManagerNativeSettings(t *testing.T) {
+	ctx := t.Context()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch {
+		case r.URL.Path == "/connections":
+			w.WriteHeader(404)
+		case r.URL.Path != "/traffic/minutes" || r.Method != "GET":
+			t.Error("unexpected request", r.URL.Path)
+		case r.Header.Get("Authorization") != "Bearer private":
+			http.Error(w, "private", 401)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":1,"process":"11111111-1111-4111-8111-111111111111","earliest":0,"latest":0,"gap":"","more":false,"minutes":[]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	address := "ws" + strings.TrimPrefix(srv.URL, "http")
+	m := NewManager(openTestDB(t, t.TempDir()), nil)
+	for _, err := range []error{
+		m.CreateMode(ctx, "test", address, "", false, ModeNative),
+		m.CreateMode(ctx, "test", address, "private", true, "auto"),
+		m.TestMode(ctx, "", address, nil, ModeNative),
+	} {
+		if !errors.Is(err, ErrInvalidInstance) || requests.Load() != 0 {
+			t.Fatal(err)
+		}
+	}
+	if err := m.CreateMode(ctx, "home", address, "private", true, ModeNative); err != nil {
+		t.Fatal(err)
+	}
+	stop := managerRun(t, m)
+	s := waitNativeStatus(t, m, "collecting")
+	if requests.Load() != 2 || s.Mode != ModeNative || s.LastSample == nil || s.LastSealedAt != nil {
+		t.Fatal(s)
+	}
+	state := dbMust[nativeState](t)(m.db.NativeState(ctx, s.ID))
+	if state.Cursor.Process == "" {
+		t.Fatal("empty page did not pin process")
+	}
+	if err := m.Test(ctx, s.ID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	bad := "bad"
+	if err := m.Update(ctx, s.ID, "bad", true, &bad); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	if err := m.UpdateMode(ctx, s.ID, "bad", false, nil, ModeSnapshot); !errors.Is(err, ErrIncompatible) {
+		t.Fatal(err)
+	}
+	if got := managerStatus(t, m); got.Name != s.Name || got.Mode != s.Mode || got.Status != "collecting" || !got.Enabled || requests.Load() != 5 {
+		t.Fatal(got)
+	}
+	if got := dbMust[nativeState](t)(m.db.NativeState(ctx, s.ID)); got != state {
+		t.Fatal(got)
+	}
+	if err := m.Update(ctx, s.ID, "new", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitNativeStatus(t, m, "collecting"); got.Mode != ModeNative || got.Name != "new" || got.Sequence != 1 {
+		t.Fatal(got)
+	}
+	stop()
+}
+
+func TestManagerNativeHTTPResume(t *testing.T) {
+	ctx := t.Context()
+	start := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
+	minute := func(seq int) string {
+		from := start.Add(time.Duration(seq-1) * time.Minute)
+		return fmt.Sprintf(`{"seq":%d,"from":%q,"to":%q,"coveredMs":60000,"gap":"","upload":1,"download":0,"rows":[%s]}`,
+			seq, from.Format(time.RFC3339), from.Add(time.Minute).Format(time.RFC3339), clientUnsafe)
+	}
+	var recovered atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.RequestURI {
+		case "/traffic/minutes":
+			if recovered.Load() {
+				t.Error("ignored saved cursor")
+			}
+			body = clientWindow(1, 3, "", true, minute(1), minute(2))
+		case "/traffic/minutes?process=" + clientProcess + "&after=2":
+			if recovered.Load() {
+				body = clientWindow(1, 3, "", false, minute(3))
+			} else {
+				body = clientWindow(1, 3, "", false) // invalid empty page with backlog
+			}
+		default:
+			t.Error("unexpected controller request", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	db := openTestDB(t, t.TempDir())
+	in := dbMust[Instance](t)(db.CreateInstanceMode(ctx, "home", "ws"+strings.TrimPrefix(srv.URL, "http"), "private", true, ModeNative))
+	// Mimic a prior activation during the first indivisible minute.
+	dbMust[sql.Result](t)(db.db.Exec(`UPDATE native_state SET since_ns=?`, start.Add(time.Second).UnixNano()))
+	m := NewManager(db, nil)
+	stop := managerRun(t, m)
+	waitNativeStatus(t, m, "invalid_page")
+	stop()
+	if state := dbMust[nativeState](t)(db.NativeState(ctx, in.ID)); state.Cursor.After != 2 || state.Cursor.Latest != 3 {
+		t.Fatal(state)
+	}
+	dbCheck(t, db, 1, "SELECT sum(upload) FROM buckets")
+	recovered.Store(true)
+	m = NewManager(db, nil)
+	stop = managerRun(t, m)
+	s := waitNativeStatus(t, m, "collecting")
+	stop()
+	if s.LastSealedAt == nil || !s.LastSealedAt.Equal(start.Add(3*time.Minute)) {
+		t.Fatal(s)
+	}
+	dbCheck(t, db, 2, "SELECT sum(upload) FROM buckets")
+	dbCheck(t, db, 2, "SELECT count(*) FROM coverage")
+}
+
+func waitNativeStatus(t *testing.T, m *Manager, want string) InstanceStatus {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s := managerStatus(t, m)
+		if s.Status == want {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("want %s, got %+v", want, s)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 
 func TestManagerDisableAndClearDuringStorageError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

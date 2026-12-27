@@ -10,9 +10,12 @@ var ErrInvalidInstance = errors.New("invalid traffic instance")
 // InstanceStatus exposes collector state without credentials or internal segment data.
 type InstanceStatus struct {
 	Instance
-	Status     string         `json:"status"`
-	LastSample *time.Time     `json:"lastSample"`
-	Identity   IdentityStatus `json:"identity"`
+	Status       string         `json:"status"`
+	LastSample   *time.Time     `json:"lastSample"`
+	LastSealedAt *time.Time     `json:"lastSealedAt,omitempty"`
+	LastGap      string         `json:"lastGap,omitempty"`
+	LastGapAt    *time.Time     `json:"lastGapAt,omitempty"`
+	Identity     IdentityStatus `json:"identity"`
 }
 
 type IdentityStatus struct {

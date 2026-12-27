@@ -18,8 +18,8 @@ import (
 func TestStatsInstanceStatus(t *testing.T) {
 	at := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	status := stats.InstanceStatus{
-		Instance: stats.Instance{ID: "a", Name: "router", Address: "ws://router:9090", Enabled: true, HasSecret: true, Generation: 12, Sequence: 3},
-		Status:   "collecting", LastSample: &at,
+		Instance: stats.Instance{ID: "a", Mode: stats.ModeNative, Name: "router", Address: "ws://router:9090", Enabled: true, HasSecret: true, Generation: 12, Sequence: 3},
+		Status:   "collecting", LastSample: &at, LastSealedAt: &at, LastGap: "clock", LastGapAt: &at,
 		Identity: stats.IdentityStatus{State: "latest", Device: "home", Config: "public", CheckedAt: &at},
 	}
 	data, err := json.Marshal(status)
@@ -32,6 +32,7 @@ func TestStatsInstanceStatus(t *testing.T) {
 	}
 	want := map[string]any{
 		"id": "a", "name": "router", "address": "ws://router:9090", "enabled": true, "hasSecret": true,
+		"mode": "native", "lastSealedAt": "2026-12-27T12:00:00Z", "lastGap": "clock", "lastGapAt": "2026-12-27T12:00:00Z",
 		"status": "collecting", "lastSample": "2026-12-27T12:00:00Z", "lastCommit": nil,
 		"identity": map[string]any{"state": "latest", "device": "home", "config": "public", "generatedAt": nil, "latestAt": nil, "checkedAt": "2026-12-27T12:00:00Z"},
 	}
@@ -72,9 +73,9 @@ func TestStatsRoutesMissingDependency(t *testing.T) {
 const instancesPath = "/api/stats/instances"
 
 type statsCall struct {
-	method, id, name, address string
-	enabled                   bool
-	secret                    *string
+	method, id, name, address, mode string
+	enabled                         bool
+	secret                          *string
 }
 
 type fakeStatsManager struct {
@@ -87,18 +88,18 @@ func (m *fakeStatsManager) List(context.Context) ([]stats.InstanceStatus, error)
 	return m.list, m.err
 }
 
-func (m *fakeStatsManager) Create(_ context.Context, name, address, secret string, enabled bool) error {
-	m.calls = append(m.calls, statsCall{method: "create", name: name, address: address, enabled: enabled, secret: &secret})
+func (m *fakeStatsManager) CreateMode(_ context.Context, name, address, secret string, enabled bool, mode string) error {
+	m.calls = append(m.calls, statsCall{method: "create", mode: mode, name: name, address: address, enabled: enabled, secret: &secret})
 	return m.err
 }
 
-func (m *fakeStatsManager) Update(_ context.Context, id, name string, enabled bool, secret *string) error {
-	m.calls = append(m.calls, statsCall{method: "update", id: id, name: name, enabled: enabled, secret: secret})
+func (m *fakeStatsManager) UpdateMode(_ context.Context, id, name string, enabled bool, secret *string, mode string) error {
+	m.calls = append(m.calls, statsCall{method: "update", mode: mode, id: id, name: name, enabled: enabled, secret: secret})
 	return m.err
 }
 
-func (m *fakeStatsManager) Test(_ context.Context, id, address string, secret *string) error {
-	m.calls = append(m.calls, statsCall{method: "test", id: id, address: address, secret: secret})
+func (m *fakeStatsManager) TestMode(_ context.Context, id, address string, secret *string, mode string) error {
+	m.calls = append(m.calls, statsCall{method: "test", mode: mode, id: id, address: address, secret: secret})
 	return m.err
 }
 
@@ -141,6 +142,9 @@ func TestStatsRoutes(t *testing.T) {
 		want               statsCall
 	}{
 		{"POST", "", `{"name":"router","address":"ws://router:9090","enabled":true,"secret":"test-secret"}`, statsCall{method: "create", name: "router", address: "ws://router:9090", enabled: true, secret: &secret}},
+		{"POST", "", `{"name":"router","address":"ws://router:9090","enabled":true,"secret":"test-secret","mode":"native"}`, statsCall{method: "create", name: "router", address: "ws://router:9090", enabled: true, secret: &secret, mode: "native"}},
+		{"PUT", "/a", `{"name":"new","enabled":true,"mode":"snapshot"}`, statsCall{method: "update", id: "a", name: "new", enabled: true, mode: "snapshot"}},
+		{"POST", "/test", `{"id":"a","mode":"native"}`, statsCall{method: "test", id: "a", mode: "native"}},
 		{"PUT", "/a", `{"name":"new","enabled":false}`, statsCall{method: "update", id: "a", name: "new"}},
 		{"PUT", "/a", `{"name":"new","enabled":true,"secret":""}`, statsCall{method: "update", id: "a", name: "new", enabled: true, secret: &clear}},
 		{"PUT", "/a", `{"name":"new","enabled":true,"secret":"test-secret"}`, statsCall{method: "update", id: "a", name: "new", enabled: true, secret: &secret}},
@@ -176,6 +180,9 @@ func TestStatsRoutesRejectInvalidRequests(t *testing.T) {
 		{"PUT", "/a", `{"name":"new","enabled":false,"address":"ws://other:9090"}`},
 		{"POST", "/test", `{"id":"a","address":"ws://other:9090"}`},
 		{"POST", "/test", `{}`},
+		{"POST", "/test", `{"id":"a","mode":""}`},
+		{"PUT", "/a", `{"name":"new","enabled":true,"mode":"auto"}`},
+		{"POST", "", `{"name":"router","address":"ws://router:9090","enabled":true,"mode":null}`},
 		{"POST", "/test", `{"id":""}`},
 		{"POST", "/test", `{"id":"a"} {}`},
 		{"POST", "/test", `{"secret":"test-secret"`},
@@ -202,6 +209,7 @@ func TestStatsRoutesRedactErrors(t *testing.T) {
 	}{
 		{stats.ErrInvalidInstance, 400}, {stats.ErrInvalidAddress, 400}, {sql.ErrNoRows, 404},
 		{stats.ErrUnauthorized, 502}, {stats.ErrOffline, 502}, {stats.ErrTooLarge, 502},
+		{stats.ErrInvalidPage, 502},
 		{errors.New("sql: unexpected storage error"), 503},
 	} {
 		m.err = fmt.Errorf("test-secret 192.0.2.123 private.example: %w", tc.err)

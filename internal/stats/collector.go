@@ -77,6 +77,10 @@ func (c *collector) flush(ctx context.Context) bool {
 }
 
 func (c *collector) run(ctx context.Context) {
+	if c.instance.Mode == ModeNative {
+		c.runNative(ctx)
+		return
+	}
 	defer func() { c.flush(context.Background()) }()
 	var retry backoff
 	for ctx.Err() == nil {
@@ -107,17 +111,23 @@ func (c *collector) run(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			switch {
-			case errors.Is(err, ErrUnauthorized):
-				c.setStatus("unauthorized")
-			case errors.Is(err, ErrIncompatible):
-				c.setStatus("incompatible")
-			default:
-				c.setStatus("offline")
-			}
+			c.controllerError(err)
 			c.flush(ctx)
 		}
 		retry.wait(ctx)
+	}
+}
+
+func (c *collector) controllerError(err error) {
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		c.setStatus("unauthorized")
+	case errors.Is(err, ErrInvalidPage):
+		c.setStatus("invalid_page")
+	case errors.Is(err, ErrIncompatible):
+		c.setStatus("incompatible")
+	default:
+		c.setStatus("offline")
 	}
 }
 
