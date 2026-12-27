@@ -647,12 +647,14 @@ func TestManagerInspectionOverlap(t *testing.T) {
 				m, c := newManagerTest(t)
 				start := time.Now()
 				m.lookup = func(id string) (identity.Output, error) { _, _, out := runtimeFixture(id); return out, nil }
+				var delayed atomic.Bool
 				c.inspect = func(_ context.Context, full bool) (ProxyView, RuleView, error) {
 					id := "A"
 					elapsed := time.Since(start)
 					if elapsed > tc.at {
 						id = "B"
 					} else if elapsed == tc.at {
+						delayed.Store(true)
 						if full != tc.full {
 							t.Error("unexpected inspection kind")
 						}
@@ -680,6 +682,9 @@ func TestManagerInspectionOverlap(t *testing.T) {
 					}}
 					synctest.Wait()
 				}
+				if !delayed.Load() {
+					t.Fatal("did not exercise delayed inspection")
+				}
 				if got := managerStatus(t, m).Identity.Config; got != "B" {
 					t.Fatalf("expected subsequent detection of B, got %s", got)
 				}
@@ -692,6 +697,7 @@ func TestManagerInspectionOverlap(t *testing.T) {
 		})
 	}
 }
+
 func TestManagerResponseOvertakenByFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, c := newManagerTest(t)

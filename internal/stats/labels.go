@@ -24,6 +24,9 @@ type Labels struct {
 	Chain             []string
 	Candidate         string
 	Outbound          Outbound
+	// A rejected chain may still have a verifiable terminal. Use it only
+	// for an in-memory lookup, never as a display label.
+	privateTerminal string
 }
 
 func chainLabels(chain []string) Labels {
@@ -36,17 +39,30 @@ func chainLabels(chain []string) Labels {
 		return l
 	}
 	for _, name := range chain {
-		if !validName(name) || strings.ContainsAny(name, `/\?#@`) {
+		if !validName(name) {
+			return l
+		}
+	}
+	switch chain[0] {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
+	default:
+		if safeChainName(chain[0]) {
+			l.Candidate = chain[0]
+		} else {
+			l.privateTerminal = chain[0]
+		}
+	}
+	for _, name := range chain {
+		if !safeChainName(name) {
 			return l
 		}
 	}
 	l.Chain = chain
-	switch chain[0] {
-	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
-	default:
-		l.Candidate = chain[0]
-	}
 	return l
+}
+
+func safeChainName(name string) bool {
+	return !strings.ContainsAny(name, `/\?#@`)
 }
 
 func validName(name string) bool {

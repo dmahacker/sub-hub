@@ -27,7 +27,8 @@ func scanIdentity(row *sql.Row) (identity.Output, error) {
 		return out, notFound(err)
 	}
 	out.LatestGeneratedAt = fromUnix(latest)
-	return out, json.Unmarshal(snapshot, &out)
+	err := json.Unmarshal(snapshot, &out)
+	return out, err
 }
 
 func (s *Store) Identity(id string) (identity.Output, error) {

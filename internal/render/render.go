@@ -255,7 +255,11 @@ func pickNodes(in Input, selected map[string]bool) ([]core.Node, map[string]iden
 			if _, added := labels[name]; !ok || added {
 				return
 			}
-			labels[name] = identity.Node{Name: lines.Original(name), Source: n.source, SourceName: in.SourceNames[n.source], Own: lines.Own(name)}
+			label := identity.Node{Name: lines.Original(name), Source: n.source, SourceName: in.SourceNames[n.source], Own: lines.Own(name)}
+			if v := core.MapGet(n.Raw, "type"); v != nil {
+				label.Type = identity.NodeType(v.Value)
+			}
+			labels[name] = label
 			out = append(out, n.Node)
 			if v := core.MapGet(n.Raw, "dialer-proxy"); v != nil {
 				name = v.Value

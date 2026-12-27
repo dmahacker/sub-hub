@@ -13,8 +13,8 @@ func runtimeFixture(id string) (ProxyView, RuleView, identity.Output) {
 	out := identity.Output{
 		ID: id, LatestID: id, DeviceName: "router", GeneratedAt: sampleTime.Add(-time.Hour),
 		Nodes: map[string]identity.Node{
-			"shared": {Source: id, SourceName: "provider-" + id, Name: "node-" + id},
-			"own":    {Own: true, Name: "own", SourceName: "not-provider"},
+			"shared": {Type: "vmess", Source: id, SourceName: "provider-" + id, Name: "node-" + id},
+			"own":    {Type: "shadowsocks", Own: true, Name: "own", SourceName: "not-provider"},
 		},
 		Groups: map[string]identity.Group{
 			"视频":      {Role: identity.RoleCategory, Type: "Selector", Members: []string{"视频 · 默认", "manual", "DIRECT"}},
@@ -131,6 +131,7 @@ func TestRecognizePaths(t *testing.T) {
 		{"nested", "A", `["own","shared","manual","视频"]`, "proxy", "", "", "", "own", false},
 		{"changed-group", "A", `["shared","manual","视频"]`, "proxy", "", "", "", "shared", false},
 		{"rules-only", "A", `["shared","manual","视频"]`, "proxy", "视频", "manual", "provider-A", "node-A", true},
+		{"other-node-overridden", "A", manualChain, "proxy", "视频", "manual", "provider-A", "node-A", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, r, out := runtimeFixture(tc.id)
@@ -140,6 +141,9 @@ func TestRecognizePaths(t *testing.T) {
 			}
 			if tc.name == "rules-only" {
 				r.Rules[0].Extra.Disabled = true
+			}
+			if tc.name == "other-node-overridden" {
+				p.Proxies["own"] = ProxyInfo{Type: "Trojan"}
 			}
 			o := Recognize(p, r, lookupFixture(out))
 			var c Counter
@@ -152,5 +156,94 @@ func TestRecognizePaths(t *testing.T) {
 				t.Fatal(row)
 			}
 		})
+	}
+}
+
+func TestRecognizeNodeProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name, published, runtime, state string
+	}{
+		{"ss", "ss", "Shadowsocks", "latest"},
+		{"ssr", "ssr", "ShadowsocksR", "latest"},
+		{"gost", "gost-relay", "GostRelay", "latest"},
+		{"case", "wireguard", "WireGuard", "latest"},
+		{"replaced", "ss", "Trojan", "modified"},
+		{"legacy", "", "Shadowsocks", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, r, out := runtimeFixture("A")
+			node := out.Nodes["shared"]
+			node.Type = tc.published
+			out.Nodes["shared"] = node
+			p.Proxies["shared"] = ProxyInfo{Type: tc.runtime}
+			o := Recognize(p, r, lookupFixture(out))
+			if o.Identity.State != tc.state || (o.Identity.Config == "") != (tc.state == "unknown") {
+				t.Errorf("wrong identity: %+v", o.Identity)
+			}
+			var c Counter
+			w := NewWindow(1)
+			w.Add(c.Push(snapshot(t, 0, 0, 0)))
+			w.Observe(inspection(o, 1, 0, 0))
+			w.Add(c.Push(snapshot(t, 2, 0, 3, connectionJSON("x", 1, 0, 3, manualChain))))
+			row := onlyRow(t, w.Observe(inspection(o, 2, 2, 2)))
+			if row.Outbound != "proxy" || row.Download != 3 {
+				t.Fatal(row)
+			}
+			if tc.state == "latest" {
+				if row.Provider != "provider-A" || row.Origin.Config != "A" {
+					t.Fatal(row)
+				}
+			} else if row.Provider != "" || row.Origin.ID != "" || row.Node != "shared" {
+				t.Fatal("unverified node mapped to published provider", row)
+			}
+		})
+	}
+}
+
+func TestRecognizePrivateChain(t *testing.T) {
+	for _, tc := range []struct {
+		terminal, policy, kind, outbound, node string
+	}{
+		{"shared", "视频/直播", "Vmess", "proxy", "shared"},
+		{"香港 #01", "视频", "Shadowsocks", "proxy", ""},
+		{"https://example.org/private?token=secret", "视频", "Trojan", "proxy", ""},
+		{"name@private", "视频", "Selector", "unknown", ""},
+		{"missing#01", "视频", "", "unknown", ""},
+	} {
+		p, r, out := runtimeFixture("A")
+		p.Proxies[tc.terminal] = ProxyInfo{Type: tc.kind}
+		o := Recognize(p, r, lookupFixture(out))
+		chain, err := json.Marshal([]string{tc.terminal, tc.policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c Counter
+		w := NewWindow(1)
+		w.Add(c.Push(snapshot(t, 0, 0, 0)))
+		w.Observe(inspection(o, 1, 0, 0))
+		for sec := 2; sec <= 4; sec += 2 {
+			w.Add(c.Push(snapshot(t, sec, 0, int64(sec), connectionJSON("x", 1, 0, int64(sec), string(chain)))))
+			row := onlyRow(t, w.Observe(inspection(o, int64(sec), sec, sec)))
+			if row.Outbound != tc.outbound || row.Download != 2 || row.Node != tc.node || row.Chain != "" || row.Provider != "" || row.Line != "" || row.Category != "" || row.Origin.ID != "" {
+				t.Errorf("wrong outbound or unsafe label stored: %+v", row)
+			}
+		}
+	}
+}
+
+func TestRecognizePrivateChainChangedEvidence(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	external := func(kind string) Observation {
+		p, r, _ := runtimeFixture("")
+		p.Proxies["香港 #01"] = ProxyInfo{Type: kind}
+		return Recognize(p, r, nil)
+	}
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(external("Shadowsocks"), 1, 0, 0))
+	w.Add(c.Push(snapshot(t, 2, 0, 1, connectionJSON("x", 1, 0, 1, `["香港 #01","视频/直播"]`))))
+	row := onlyRow(t, w.Observe(inspection(external("Trojan"), 2, 2, 2)))
+	if row.Outbound != "unknown" || row.Node != "" || row.Chain != "" {
+		t.Fatal("unconfirmed private terminal was used", row)
 	}
 }

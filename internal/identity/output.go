@@ -1,7 +1,10 @@
 // Package identity describes the observable parts of a generated subscription.
 package identity
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const MarkerPrefix = "subhub-meta-"
 
@@ -20,7 +23,22 @@ type Output struct {
 
 type Node struct {
 	Name, Source, SourceName string
+	Type                     string // normalized proxy protocol; absent on legacy snapshots
 	Own                      bool
+}
+
+// NodeType maps Mihomo YAML protocols to the type exposed by /proxies.
+func NodeType(name string) string {
+	t := strings.ToLower(name)
+	switch t {
+	case "ss":
+		return "shadowsocks"
+	case "ssr":
+		return "shadowsocksr"
+	case "gost-relay":
+		return "gostrelay"
+	}
+	return t
 }
 
 const (

@@ -33,6 +33,13 @@ func Recognize(p ProxyView, r RuleView, lookup Lookup) Observation {
 	if err != nil || out.ID != id {
 		return o
 	}
+	// Legacy snapshots cannot distinguish an override from the original
+	// protocol. Keep runtime evidence only until the output is republished.
+	for _, node := range out.Nodes {
+		if node.Type == "" {
+			return o
+		}
+	}
 	state := "latest"
 	if out.ID != out.LatestID {
 		state = "old"
@@ -59,7 +66,7 @@ func markerID(p ProxyView) string {
 }
 
 func adapterType(name string) string {
-	t := strings.ToLower(name)
+	t := identity.NodeType(name)
 	switch t {
 	case "select":
 		return "selector"
@@ -96,6 +103,10 @@ func matchesGroup(info ProxyInfo, g identity.Group) bool {
 	return adapterType(info.Type) == adapterType(g.Type) && info.Hidden == g.Hidden && slices.Equal(info.All, g.Members)
 }
 
+func matchesNode(info ProxyInfo, node identity.Node) bool {
+	return proxyNode(info) && adapterType(info.Type) == identity.NodeType(node.Type)
+}
+
 func matchesOutput(p ProxyView, r RuleView, out identity.Output) bool {
 	if !slices.EqualFunc(r.Rules, out.Rules, func(actual RuntimeRule, expected identity.Rule) bool {
 		return !actual.Extra.Disabled && actual.Type == expected.Type && actual.Payload == expected.Payload && actual.Proxy == expected.Proxy
@@ -107,8 +118,8 @@ func matchesOutput(p ProxyView, r RuleView, out identity.Output) bool {
 			return false
 		}
 	}
-	for name := range out.Nodes {
-		if !proxyNode(p.Proxies[name]) {
+	for name, node := range out.Nodes {
+		if !matchesNode(p.Proxies[name], node) {
 			return false
 		}
 	}
@@ -126,7 +137,7 @@ func (o Observation) sameEvidence(next Observation) bool {
 // type can be confirmed even when the subscription itself is unrecognized.
 type proposal struct {
 	terminal                       string
-	matched                        bool
+	proxy, matched                 bool
 	category, line, provider, node string
 }
 
@@ -136,13 +147,14 @@ func (o Observation) propose(l Labels) (proposal, bool) {
 	if l.Candidate != "" && proxyNode(p[l.Candidate]) {
 		base.terminal = l.Candidate
 	}
+	base.proxy = base.terminal != "" || l.privateTerminal != "" && proxyNode(p[l.privateTerminal])
 	if len(l.Chain) == 0 || o.output.ID == "" {
 		return base, false
 	}
 	result := base
 	if l.Outbound != OutboundDirect {
-		n, exists := o.output.Nodes[l.Candidate]
-		if base.terminal == "" || !exists {
+		n := o.output.Nodes[l.Candidate]
+		if base.terminal == "" || !matchesNode(p[l.Candidate], n) {
 			return base, p[l.Chain[0]].Type == ""
 		}
 		result.setNode(n)

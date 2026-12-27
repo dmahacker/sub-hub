@@ -93,7 +93,7 @@ func seedHub(t *testing.T, dir string) string {
 	for _, id := range []string{"A", "B"} {
 		out := store.Output{Device: "router", Content: []byte("subscription-" + id), At: time.Now()}
 		meta := identity.Output{ID: id, ContentKey: id, Device: out.Device, DeviceName: "Home",
-			Nodes: map[string]identity.Node{"shared": {Name: "node", SourceName: "provider-" + id}}}
+			Nodes: map[string]identity.Node{"shared": {Name: "node", Type: "shadowsocks", SourceName: "provider-" + id}}}
 		if err := st.SaveOutput(out, meta); err != nil {
 			t.Fatal(err)
 		}

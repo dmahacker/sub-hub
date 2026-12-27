@@ -221,11 +221,24 @@ func TestOutputIdentity(t *testing.T) {
 	if first == id(e.output("d2")) {
 		t.Fatal("devices with the same content share a marker")
 	}
+	// Simulate republishing identical content from a legacy snapshot.
+	legacy, err := e.st.Identity(first)
+	e.ok(err)
+	for name, node := range legacy.Nodes {
+		node.Type = ""
+		legacy.Nodes[name] = node
+	}
+	e.ok(e.st.SaveOutput(a1, legacy))
 	e.now = e.now.Add(time.Hour)
 	e.ok(e.Regenerate(t.Context()))
 	a2 := e.output("d1")
 	if first != id(a2) || !bytes.Equal(a1.Content, a2.Content) {
 		t.Fatal("rebuilding changed the marker or output")
+	}
+	upgraded, err := e.st.Identity(first)
+	e.ok(err)
+	if got := upgraded.Nodes["A | HK 1"].Type; got != "shadowsocks" {
+		t.Fatalf("same-content regeneration did not upgrade protocol: %q", got)
 	}
 	e.now = e.now.Add(time.Hour)
 	e.web.set("/a", strings.ReplaceAll(proxies("HK 1", "HK 2", "US 1", "US 2"), "nodesecret", "rotatedsecret"))

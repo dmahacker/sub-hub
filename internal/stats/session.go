@@ -71,17 +71,17 @@ func (w *Window) resolve(a attribution, observed Segment, proof *Observation) Bu
 	if proof != nil && a.firstSeen.After(proof.From) {
 		return r
 	}
-	if proof != nil && a.terminal != "" {
+	if proof != nil && a.proxy {
 		r.Outbound, r.UnknownReason, r.Node = string(OutboundProxy), "", a.terminal
 		// A reused output ID can have revised source metadata on the
 		// server. Reject just this mapping, without inventing a switch.
-		if w.proof.output.Nodes[r.Node] != proof.output.Nodes[r.Node] {
+		if a.matched && w.proof.output.Nodes[r.Node] != proof.output.Nodes[r.Node] {
 			return r
 		}
 	}
 	if proof != nil && a.matched {
 		r.Origin, r.Category = observed, a.category
-		if a.terminal != "" {
+		if a.proxy {
 			r.Line, r.Provider, r.Node = a.line, a.provider, a.node
 		}
 	}
@@ -98,6 +98,7 @@ func (o Observation) overlapsStart(start, firstSeen time.Time) bool {
 	return firstSeen.After(o.From) && !firstSeen.After(o.To) ||
 		!start.Before(o.From) && !start.After(o.To)
 }
+
 // Add receives every frame, including baselines and idle connections. Only a
 // Started key can propose a new origin. Even zero-byte starts must be resolved.
 func (w *Window) Add(i Interval) {
