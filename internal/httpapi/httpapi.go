@@ -23,6 +23,7 @@ import (
 	"subhub/internal/model"
 	"subhub/internal/rules"
 	"subhub/internal/service"
+	"subhub/internal/stats"
 	"subhub/internal/store"
 )
 
@@ -34,6 +35,8 @@ const (
 type Options struct {
 	Service        *service.Service
 	Store          *store.Store
+	StatsDB        *stats.DB
+	StatsManager   StatsManager
 	Web            fs.FS
 	TrustedProxies []netip.Prefix
 	Now            func() time.Time
@@ -97,6 +100,13 @@ func (s *server) routes() []struct {
 		{"POST /api/devices/{id}/link", s.resetDeviceLink},
 		{"GET /api/settings", s.settings},
 		{"PUT /api/settings", s.saveSettings},
+		{"GET /api/stats/instances", s.withStatsManager(s.statsInstances)},
+		{"POST /api/stats/instances", s.withStatsManager(s.createStatsInstance)},
+		{"PUT /api/stats/instances/{id}", s.withStatsManager(s.updateStatsInstance)},
+		{"DELETE /api/stats/instances/{id}", s.withStatsManager(s.deleteStatsInstance)},
+		{"POST /api/stats/instances/test", s.withStatsManager(s.testStatsInstance)},
+		{"POST /api/stats/instances/{id}/clear", s.withStatsManager(s.clearStatsInstance)},
+		{"POST /api/stats/query", s.statsQuery},
 		{"GET /api/geo", s.geo},
 		{"POST /api/geo/refresh", s.refreshGeo},
 		{"GET /api/backup", s.backup},
