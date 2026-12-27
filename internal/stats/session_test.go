@@ -189,7 +189,7 @@ func TestSessionChecks(t *testing.T) {
 		}
 	}
 	out.LatestID = "B"
-	row := onlyRow(t, w.Observe(inspection(Recognize(p, r, lookupFixture(out)), 4, 1, 3)))
+	row := onlyRow(t, w.Observe(inspection(Recognize(p, r, lookupFixture(out)), 4, 2, 3)))
 	if row.Origin.ID != initial.ID || w.Current().ID != initial.ID || w.Current().State != "old" || w.Current().CheckedAt != sampleTime.Add(3*time.Second) {
 		t.Fatal(row, w.Current())
 	}
@@ -271,6 +271,66 @@ func TestSessionAggregate(t *testing.T) {
 	row := onlyRow(t, b)
 	if row.Download != 6 || row.Upload != 0 || row.Origin.Config != "A" || len(b.Coverage) != 3 || b.Coverage[0].Conflicts != 1 {
 		t.Fatal(b)
+	}
+}
+
+func TestSessionInspectionCutoff(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	a := runtimeProof("A")
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(a, 1, 0, 0))
+	initial := w.Current().ID
+	// Identical labels in one minute must not coalesce across dispatch.
+	before := connectionJSON("before", 1, 0, 3, manualChain)
+	w.Add(c.Push(snapshot(t, 2, 0, 3, before)))
+	w.Add(c.Push(snapshot(t, 4, 0, 7, before, connectionJSON("during", 4, 0, 4, manualChain), connectionJSON("idle", 3, 0, 0, manualChain))))
+	b := w.Observe(inspection(a, 2, 3, 5))
+	if len(b.Segments) != 1 || b.Segments[0].ID != initial || len(b.Rows) != 2 || len(b.Coverage) != 2 {
+		t.Fatal("stable inspection split the run or merged pending starts", b)
+	}
+	for _, row := range b.Rows {
+		if row.Download == 3 && row.Provider == "provider-A" && row.Origin.ID == initial ||
+			row.Download == 4 && row.Provider == "" && row.Origin.ID == "" && row.Outbound == "unknown" {
+			continue
+		}
+		t.Fatal(row)
+	}
+	// Idle starts are settled too. A later stable result cannot adopt them.
+	w.Add(c.Push(snapshot(t, 6, 0, 8, connectionJSON("idle", 3, 0, 1, manualChain))))
+	if row := onlyRow(t, w.Observe(inspection(a, 3, 6, 6))); row.Origin.ID != "" || row.Outbound != "unknown" {
+		t.Fatal(row)
+	}
+}
+
+func TestSessionStableCheckBetweenFrames(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	a := runtimeProof("A")
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(a, 1, 0, 0))
+	initial := w.Current().ID
+	w.Observe(inspection(a, 2, 2, 3))
+	// The start predates dispatch. A matching check *after* the first
+	// frame still confirms it; an intervening stable poll is not a switch.
+	w.Add(c.Push(snapshot(t, 4, 0, 1, connectionJSON("early", 1, 0, 1, manualChain))))
+	if row := onlyRow(t, w.Observe(inspection(a, 3, 5, 5))); row.Origin.ID != initial || row.Provider != "provider-A" {
+		t.Fatal(row)
+	}
+}
+
+func TestSessionOverlapDecodedLate(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	a := runtimeProof("A")
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(a, 1, 0, 0))
+	w.Observe(inspection(a, 2, 1, 3))
+	// Decode finished after inspection delivery, but reception was in flight.
+	w.Add(c.Push(snapshot(t, 2, 0, 1, connectionJSON("during", 2, 0, 1, manualChain))))
+	w.Add(c.Push(snapshot(t, 4, 0, 2, connectionJSON("first-visible-later", 3, 0, 1, manualChain))))
+	if row := onlyRow(t, w.Observe(inspection(a, 3, 4, 4))); row.Download != 2 || row.Origin.ID != "" || row.Outbound != "unknown" {
+		t.Fatal(row)
 	}
 }
 

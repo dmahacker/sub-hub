@@ -164,7 +164,12 @@ func (c *collector) stream(parent context.Context, client controller, retry *bac
 		case err := <-ended:
 			return err
 		case frame := <-frames:
-			checks.window.Add(counter.Push(frame))
+			interval := counter.Push(frame)
+			checks.window.Add(interval)
+			// A controller sends a baseline immediately, even on a flapping stream.
+			if !interval.From.IsZero() {
+				*retry = 0
+			}
 			c.mu.Lock()
 			c.status, c.sample, c.identity = "collecting", frame.At, checks.window.Current()
 			if c.identity.CheckedAt.IsZero() {
@@ -172,7 +177,6 @@ func (c *collector) stream(parent context.Context, client controller, retry *bac
 			}
 			c.mu.Unlock()
 			if checks.sequence == 0 {
-				*retry = 0
 				checks.start(ctx, &workers)
 			}
 		case <-checks.next:

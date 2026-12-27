@@ -277,6 +277,39 @@ func TestManagerBackoff(t *testing.T) {
 	})
 }
 
+func TestManagerBaselineOnlyBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := newManagerTest(t)
+		stop := managerRun(t, m)
+		for i, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+			c.send(100)
+			c.send(-1)
+			time.Sleep(delay - time.Nanosecond)
+			synctest.Wait()
+			if got := c.streams.Load(); got != int32(i+1) {
+				t.Fatalf("attempt %d: reconnected before %v after a baseline only", got, delay)
+			}
+			time.Sleep(delay + time.Nanosecond)
+			synctest.Wait()
+			if c.active.Load() != 1 {
+				t.Fatal("did not reconnect within jitter bound")
+			}
+		}
+		dbCheck(t, m.db, 0, "SELECT count(*) FROM coverage")
+		c.send(100)
+		time.Sleep(2 * time.Second)
+		c.send(100) // a valid idle interval is enough for recovery
+		c.send(-1)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if c.streams.Load() != 5 || c.active.Load() != 1 {
+			t.Fatal("successful coverage did not reset backoff")
+		}
+		stop()
+		dbCheck(t, m.db, 1, "SELECT count(*) FROM coverage")
+	})
+}
+
 func TestManagerStorageRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, c := newManagerTest(t)
@@ -603,6 +636,62 @@ func TestManagerShutdownWithBlockedLookup(t *testing.T) {
 	})
 }
 
+func TestManagerInspectionOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		full bool
+	}{{"short", 15 * time.Second, false}, {"full", 5 * time.Minute, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, c := newManagerTest(t)
+				start := time.Now()
+				m.lookup = func(id string) (identity.Output, error) { _, _, out := runtimeFixture(id); return out, nil }
+				c.inspect = func(_ context.Context, full bool) (ProxyView, RuleView, error) {
+					id := "A"
+					elapsed := time.Since(start)
+					if elapsed > tc.at {
+						id = "B"
+					} else if elapsed == tc.at {
+						if full != tc.full {
+							t.Error("unexpected inspection kind")
+						}
+						// The controller captured A, but B is active before delivery.
+						time.Sleep(1500 * time.Millisecond)
+					}
+					p, r, _ := runtimeFixture(id)
+					if !full {
+						r = RuleView{}
+					}
+					return p, r, nil
+				}
+				stop := managerRun(t, m)
+				c.send(0)
+				for time.Since(start) < tc.at-time.Second {
+					time.Sleep(min(2*time.Second, tc.at-time.Second-time.Since(start)))
+					c.send(0)
+				}
+				key := ConnectionKey{ID: "new", Start: start.Add(tc.at + 400*time.Millisecond).UTC()}
+				for n := int64(1); n <= 16; n++ {
+					time.Sleep(2 * time.Second)
+					bytes := Bytes{Upload: n}
+					c.frames <- Frame{At: time.Now().UTC(), total: bytes, connections: map[ConnectionKey]connection{
+						key: {bytes: bytes, labels: chainLabels([]string{"shared", "manual", "视频"})},
+					}}
+					synctest.Wait()
+				}
+				if got := managerStatus(t, m).Identity.Config; got != "B" {
+					t.Fatalf("expected subsequent detection of B, got %s", got)
+				}
+				stop()
+				dbCheck(t, m.db, 16, "SELECT sum(upload) FROM buckets")
+				dbCheck(t, m.db, 0, "SELECT count(*) FROM buckets WHERE origin != ''")
+				dbCheck(t, m.db, 0, "SELECT count(*) FROM labels WHERE provider != '' OR outbound != 'unknown'")
+				dbCheck(t, m.db, 1, "SELECT count(*) FROM segments WHERE config = 'A'")
+			})
+		})
+	}
+}
 func TestManagerResponseOvertakenByFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, c := newManagerTest(t)

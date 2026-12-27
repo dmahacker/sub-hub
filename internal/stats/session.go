@@ -14,7 +14,8 @@ const (
 // A connection keeps only its first labels and the proposed attribution, never
 // a frame. Pending aggregates use the same value, without a connection key.
 type attribution struct {
-	row BucketRow
+	row       BucketRow
+	firstSeen time.Time // receive time of the frame proposing a new origin
 	proposal
 }
 
@@ -65,6 +66,11 @@ func baseRow(l Labels) BucketRow {
 
 func (w *Window) resolve(a attribution, observed Segment, proof *Observation) BucketRow {
 	r := a.row
+	// A response may describe the controller as of dispatch. Never bind a
+	// start first seen in flight, even if both inspections returned A.
+	if proof != nil && a.firstSeen.After(proof.From) {
+		return r
+	}
 	if proof != nil && a.terminal != "" {
 		r.Outbound, r.UnknownReason, r.Node = string(OutboundProxy), "", a.terminal
 		// A reused output ID can have revised source metadata on the
@@ -85,6 +91,13 @@ func (w *Window) resolve(a attribution, observed Segment, proof *Observation) Bu
 	return r
 }
 
+// A delayed frame can arrive after the inspection that overlapped it. Do
+// not let the next poll adopt that start either. A stable check wholly
+// between start and first sighting need not break continuity.
+func (o Observation) overlapsStart(start, firstSeen time.Time) bool {
+	return firstSeen.After(o.From) && !firstSeen.After(o.To) ||
+		!start.Before(o.From) && !start.After(o.To)
+}
 // Add receives every frame, including baselines and idle connections. Only a
 // Started key can propose a new origin. Even zero-byte starts must be resolved.
 func (w *Window) Add(i Interval) {
@@ -103,7 +116,8 @@ func (w *Window) Add(i Interval) {
 			continue
 		}
 		a := attribution{row: baseRow(p.Labels)}
-		if p.State == Started && !i.From.Before(w.evidenceFrom) && key.Start.After(w.evidenceFrom) {
+		if p.State == Started && !i.From.Before(w.evidenceFrom) && !w.proof.overlapsStart(key.Start, i.To) {
+			a.firstSeen = i.To
 			var contradiction bool
 			a.proposal, contradiction = w.proof.propose(p.Labels)
 			if contradiction {

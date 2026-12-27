@@ -4,6 +4,7 @@ package stats
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,7 @@ type connection struct {
 type wireConnection struct {
 	ID, Start         string
 	Upload, Download  *int64
-	Metadata          struct{ SourceIP, Host string }
+	Metadata          struct{ SourceIP, Host, Type string }
 	Rule, RulePayload string
 	Chains            []string
 }
@@ -71,6 +72,11 @@ func DecodeFrame(raw []byte, at time.Time) (Frame, error) {
 		start, parseErr := time.Parse(time.RFC3339Nano, w.Start)
 		key := ConnectionKey{w.ID, start.UTC()}
 		seen[w.ID] = key
+		// Inner trackers may or may not contribute to the global totals.
+		// Leave any counted bytes in the residual rather than guessing.
+		if strings.EqualFold(w.Metadata.Type, "Inner") {
+			continue
+		}
 		b, ok := counters(w.Upload, w.Download)
 		if err != nil || !ok || parseErr != nil || start.IsZero() {
 			continue

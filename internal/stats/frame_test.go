@@ -52,3 +52,23 @@ func TestDeltaBadConnections(t *testing.T) {
 	}
 	t.Fatal(i)
 }
+
+func TestDeltaInnerTracker(t *testing.T) {
+	const inner = `{"id":"dns","metadata":{"type":"Inner","network":"udp"},"start":"2026-12-27T10:01:00Z","upload":4,"download":20,"chains":["DIRECT"]}`
+	const user = `{"id":"user","metadata":{"type":"TProxy","network":"tcp"},"start":"2026-12-27T10:01:00Z","upload":10,"download":1000,"chains":["shared"]}`
+	var c Counter
+	c.Push(snapshot(t, 0, 0, 0))
+	// Counting Inner would invalidate all download attribution and consume
+	// four bytes of the upload residual without causing an upload conflict.
+	i := c.Push(snapshot(t, 2, 20, 1000, user, inner))
+	checkDelta(t, i, Bytes{20, 1000})
+	if i.UploadConflict || i.DownloadConflict || len(i.Present) != 1 || len(i.Rows) != 2 {
+		t.Fatal(i)
+	}
+	if row := i.Rows[0]; row.Key.ID != "user" || row.Bytes != (Bytes{10, 1000}) {
+		t.Fatal(row)
+	}
+	if row := i.Rows[1]; row.Gap != MissingConnection || row.Bytes != (Bytes{Upload: 10}) {
+		t.Fatal(row)
+	}
+}
