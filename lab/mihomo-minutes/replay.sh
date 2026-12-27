@@ -2,6 +2,19 @@
 set -euo pipefail
 
 lab=$(cd -- "$(dirname -- "$0")" && pwd)
+patches=("$lab"/patches/{0001-ledger,0002-trackers,0003-epochs,0004-route}.patch)
+for patch in "${patches[@]}"; do
+    if [[ ! -f $patch ]]; then
+        echo "missing patch ${patch##*/}" >&2
+        exit 1
+    fi
+done
+shopt -s dotglob
+found=("$lab"/patches/*.patch)
+if (( ${#found[@]} != ${#patches[@]} )); then
+    echo "unexpected extra patch in $lab/patches" >&2
+    exit 1
+fi
 work="$lab/../../.superpowers/sdd/2026-12-27-mihomo-minute-stats"
 mkdir -p -- "$work"
 OUT=${OUT:-$(mktemp -d "$work/build.XXXXXXXX")}
@@ -27,17 +40,10 @@ build() {
         -ldflags "-X github.com/metacubex/mihomo/constant.Version=$1" -o "$scratch/$2" .
 }
 build "$version" original
-number=1
-for patch in "$lab"/patches/*.patch; do
-    printf -v prefix '%04d-' "$number"
-    if [[ ! -f $patch || ${patch##*/} != "$prefix"* ]]; then
-        echo "expected patch $prefix*.patch, got ${patch##*/}" >&2
-        exit 1
-    fi
+for patch in "${patches[@]}"; do
     printf 'Applying %s\n' "${patch##*/}"
     git apply --check "$patch"
     git apply "$patch"
-    number=$((number + 1))
 done
 build "$version-minute-stats" patched
 mv -- "$scratch/original" "$scratch/patched" "$OUT/"

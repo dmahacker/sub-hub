@@ -13,7 +13,7 @@ export OUT="$(mktemp -d "$W/build.XXXXXXXX")"
 bash lab/mihomo-minutes/replay.sh
 ```
 
-脚本在新的临时目录克隆 [Mihomo v1.19.19](https://github.com/MetaCubeX/mihomo/tree/11000dccd77625ce31a54ccbeb053a539c5a5631)，核对 `HEAD` 必须为 `11000dccd77625ce31a54ccbeb053a539c5a5631`，构建原版，再从 `0001-` 开始按连续编号逐份 `git apply --check`、`git apply`，构建实验版。任一步失败即退出，临时源码自动清理。成功时写入 `OUT/original`、`OUT/patched`；未指定 `OUT` 时在 `$W` 内新建输出目录。两版均用 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags with_gvisor -trimpath`，仅 `-ldflags -X` 的 `constant.Version` 值分别为 `v1.19.19`、`v1.19.19-minute-stats`。
+脚本先检查 `patches/` 中恰好有 `0001-ledger.patch`、`0002-trackers.patch`、`0003-epochs.patch`、`0004-route.patch` 四份 `.patch` 文件，缺少或多出均中止。随后在新的临时目录克隆 [Mihomo v1.19.19](https://github.com/MetaCubeX/mihomo/tree/11000dccd77625ce31a54ccbeb053a539c5a5631)，核对 `HEAD` 必须为 `11000dccd77625ce31a54ccbeb053a539c5a5631`，构建原版，再从 `0001-` 开始按连续编号逐份 `git apply --check`、`git apply`，构建实验版。任一步失败即退出，临时源码自动清理。成功时写入 `OUT/original`、`OUT/patched`；未指定 `OUT` 时在 `$W` 内新建输出目录。两版均用 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags with_gvisor -trimpath`，仅 `-ldflags -X` 的 `constant.Version` 值分别为 `v1.19.19`、`v1.19.19-minute-stats`。
 
 已核对的干净上游基线为 `go version go1.23.12 linux/amd64`。脚本通过 `GOTOOLCHAIN=go1.23.12 GOEXPERIMENT='' GOWORK=off` 固定上游构建环境，不沿用宿主新版 Go 的实验选项。以下命令在无补丁的固定提交上通过（`OUT` 为预先创建的绝对路径）；两包均无测试文件，构建成功。不要在 sub-hub 根模块使用这个旧工具链。
 
@@ -45,7 +45,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_probe
 python3 probe.py verify --binary "$OUT/patched"
 ```
 
-`verify` 在二进制旁新建临时目录，以随机密钥、`MIHOMO_MINUTE_STATS=1` 和合成配置启动子进程。控制器、静态 TCP/UDP 隧道及目标都在 `127.0.0.1`，不启用 TUN、DNS、订阅或地理数据更新。`/version` 匹配后还要等到零载荷 TCP 连接被目标接受，再取基线。只有拒绝连接时重试；若目标 accept 超时则中止，以免迟到的连接错配下一个客户端。正常退出或校验抛错时回收子进程并删除临时目录。运行不会连接现有控制器。
+`verify` 在二进制旁新建临时目录，以随机密钥、`MIHOMO_MINUTE_STATS=1` 和合成配置启动子进程。控制器、静态 TCP/UDP 隧道及目标都在 `127.0.0.1`，不启用 TUN、DNS、订阅或地理数据更新。`/version` 匹配后还要等到零载荷 TCP 连接被目标接受，再取基线。探测最多尝试 20 次：除了连接被拒绝，上游也可能已监听但尚未进入 `Running`，接受后直接关闭；仅在客户端读到 EOF 且重试等待期间目标没有待接连接时才重试这种情况。若转发超时、EOF 与目标到达冲突或收到意外数据则中止，以免迟到的连接错配下一个客户端。正常退出或校验抛错时回收子进程并删除临时目录。运行不会连接现有控制器。
 
 读取器使用控制器的 Bearer 鉴权。首次 `GET /traffic/minutes` 不带参数；后续使用 `?process=<进程 ID>&after=<最后已收序号>`（空窗为 0）。每页最多 2 个完整封账桶、4 MiB；`more=true` 时继续取页。按 `(process, seq)` 去重，验证 UTC 覆盖、顺序、同进程 `latest` 不回退及每桶的分方向行和，再一次性接收整页。坏页或 HTTP 错误不推进该页断点。`restart`、`expired`、`clock` 标示缺口，不填假零。单测使用模拟响应覆盖三分钟离线（2+1 页）、过窗、重启、跳钟和重放；这些不是实机故障注入，断点也不持久化。
 
@@ -64,6 +64,8 @@ python3 probe.py verify --binary "$OUT/patched"
 
 `labels.origin` 为建立时的配置代号，行的 `observed` 为计数时代号，都是无符号整数，0 表示未知。`labels.marker` 是去掉 `subhub-meta-` 的 32 位小写十六进制 ID；A1、A2 共用标记 A，但代号不同。`chain` 是 `["DIRECT", 策略组]`，`terminalType` 为 `Direct`，`groupTypes` 为 `["Selector"]`，与 `chain[1:]` 一一对应并证明各静态组包含前一项。证据不足时不从当前配置倒推来源。
 
+启用统计后，进程内 tracker 标签池最多保留 **4,096 个不同的建连标签键**（含活跃和空闲槽），不是连接数上限，也不同于每分钟 1,024 组的额度。相同键共享槽；每个 tracker 在 `Close` 时只释放一次引用，最后一个引用释放后槽进入空闲队列，不立即删除。池满且需要新键时复用最早空闲的槽并更新槽代号；全部被占用时，新键对应的 tracker 计入 `overflow`。关闭后的迟到计数若槽未被替换仍可用原键，若槽已换代则计入 `overflow`，不会归给新占用者。
+
 一次真实回环输出如下。行和 = 封账分钟和 = 全局增量 = 合成负载，上传 146 B、下载 172 B，无缺口。`minuteRequests` 只计分钟接口；代号仅在本次进程内有效。这不是 WAN 线速、节点账单或性能验收。
 
 ```json
@@ -81,8 +83,10 @@ python3 probe.py bench --original "$OUT/original" --patched "$OUT/patched"
 - 按 `original → snapshot → patched`、`snapshot → patched → original`、`patched → original → snapshot` 串行，逐轮新起进程。每轮相同的 32 条双向 TCP 长连接，持续写 122 秒，覆盖至少一个完整 UTC 分钟。开始前若当前分钟已过 45 秒，等到下一分钟，给尾量封账留余地。
 - 临时编译标准库助手 `load.go`（离线、独立 Go 模块），只继承预先配对的回环套接字，不自行拨号。每方向反复写 256 KiB，独立读取至 EOF，逐流核对实际读写字节且非零。Python 只做控制和核账。无采样、每 2 秒快照、每 60 秒分钟接口分别在负载期读 0、61、3 次，后两组均在第 1 秒首次读取。每次快照必须包含 32 条双向都有字节的连接。
 - 逐轮输出 JSON。`seconds` 包含排空时间；`MiBps` 是实际读到的双向字节之和除以 2²⁰ 和秒数。`cpuSeconds` 是发起负载前至助手退出后 Mihomo 的 `/proc/PID/stat` 用户态与内核态 CPU 时间增量；`peakKiB` 为当时该进程自启动以来的 `VmHWM`。`bodyBytes` 只计负载期 GET 的 HTTP 响应正文，不含请求行、头部、传输帧、启动与静止核账。
-- 停流后额外查一次全局累计，补丁组在第 181 秒再按游标封尾；这些不计入上述指标。仅在实际读取量与新进程全局累计逐方向相等、补丁分钟无缺口/无溢出且总数与归属检查通过后记录 `correct=true`。任一异常中止，不拿残缺样本判通过。
+- 停流后额外查一次全局累计，补丁组在第 181 秒再按游标封尾；这些不计入上述指标。仅在实际读取量与新进程全局累计逐方向相等、补丁分钟无缺口/无溢出且总数与归属检查通过后记录 `correct=true`。同轮所有活跃分钟必须只有一个 `ProbeTCP` 组，`origin` 和 `observed` 始终等于同一非零代号，出站类型为 Direct、规则为 Network（忽略大小写）。任一异常中止，不拿残缺样本判通过。
 - `withinLimits` **只判定本次对照**：每组至少 3 个正确样本，补丁吞吐中位数 ≥ 无采样原版的 95%，且两组最大峰值 RSS 之差 ≤ 32 MiB，否则返回非零。还须单独验证 `verify`、定向 race 和下述高基数结果。任意项缺失或超标均停止在本地；具体测量、限制和结论见 [results.md](results.md)。
+
+**结果版本：** `results.md` 的九轮对照和高基数表来自 `8feef6f` 的原测试脚本。后续修订未改变负载与性能计量路径，但加强了启动探测、基准归属核对和下述键集合检查。未重跑九轮，不能将原样本视为已通过新增的跨分钟代号与出站、规则断言。
 
 ## 定向 race 与高基数保留窗
 
@@ -107,4 +111,4 @@ git clone --depth 1 --branch v1.19.19 https://github.com/MetaCubeX/mihomo.git "$
 )
 ```
 
-`retention_test.go` 只通过 overlay 进入上游测试，不进入任一内核二进制。可控钟连续写 101 分钟，每分钟 4,096 个互不复用的 1,016 B JSON 键，逐分钟检查 1,024 个普通组和单个 `overflow` 的方向计数。每 10 个已封账分钟、当前桶也压满时，记录一次强制 GC 后的活堆与测试进程 RSS；结合多窗数值观察是否继续随窗口增长，不能拿低基数回环的 RSS 替代。
+`retention_test.go` 只通过 overlay 进入上游测试，不进入任一内核二进制。可控钟连续写 101 分钟，每分钟 4,096 个互不复用的 1,016 B JSON 键，逐分钟核对普通组恰好是该分钟按顺序写入的前 1,024 个不同键，并检查各组和单个 `overflow` 的方向计数。每 10 个已封账分钟、当前桶也压满时，记录一次强制 GC 后的活堆与测试进程 RSS；结合多窗数值观察是否继续随窗口增长，不能拿低基数回环的 RSS 替代。

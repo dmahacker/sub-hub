@@ -7,6 +7,7 @@ import math
 import os
 import re
 import secrets
+import select
 import socket
 import subprocess
 import tempfile
@@ -327,10 +328,21 @@ def wait_for_tunnel(address, server):
     # /version can be live before the tunnel forwards. Do not send any bytes before baseline.
     for _ in range(20):
         try:
-            with tcp_pair(address, server):
-                return
-        except ConnectionRefusedError:  # A late accept after a timeout could pair with the next client.
+            client = socket.create_connection(address, timeout=5)
+        except ConnectionRefusedError:
             time.sleep(0.05)
+            continue
+        with client:
+            ready, _, _ = select.select([client, server], [], [], server.gettimeout())
+            if not ready:
+                raise TimeoutError("tunnel forwarding uncertain")  # A late accept could mispair.
+            if client not in ready:
+                server.accept()[0].close()
+                return
+            # Before Running, Mihomo can accept and immediately close without dialing.
+            require(client.recv(1, socket.MSG_PEEK) == b"", "unexpected startup data")
+            # Watch the target throughout the retry delay, including simultaneous readiness.
+            require(not select.select([server], [], [], 0.05)[0], "pending target after startup EOF")
     raise ValueError("tunnel startup timeout")
 
 
@@ -404,13 +416,18 @@ def check_delivery(after, actual, reader):
     require(not reader.gaps and reader.totals() == actual, "sealed and received bytes disagree")
     active = [m for m in reader.minutes.values() if m["upload"] or m["download"]]
     require_complete_minute(active)
+    epoch = None
     for minute in active:
         require(len(minute["rows"]) == 1, "unexpected benchmark groups")
         row = minute["rows"][0]
         labels = row["labels"]
+        if epoch is None:
+            epoch = row["observed"]
         require(not row["reason"] and labels["marker"] == MARKER_A and labels["sourceIP"] == LOOPBACK
-                and labels["origin"] == row["observed"] != 0 and labels["chain"] == ["DIRECT", "ProbeTCP"]
-                and labels.get("groupTypes") == ["Selector"], "benchmark attribution failed")
+                and labels["origin"] == row["observed"] == epoch != 0
+                and labels["chain"] == ["DIRECT", "ProbeTCP"] and labels.get("groupTypes") == ["Selector"]
+                and labels["terminalType"].lower() == "direct" and labels["rule"].lower() == "network",
+                "benchmark attribution failed")
 
 
 def thresholds(runs):

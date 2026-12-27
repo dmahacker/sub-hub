@@ -1,6 +1,8 @@
 import copy
 import json
 import socket
+import subprocess
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -177,6 +179,23 @@ def traffic_row(up, down, origin, observed, marker, group="ProbeTCP"):
             "observed": observed, "reason": "", "upload": up, "download": down}
 
 
+class ReplayTest(unittest.TestCase):
+    def test_missing_final_patch_stops_before_clone(self):
+        lab = Path(__file__).resolve().parent
+        work = lab.parents[1] / ".superpowers/sdd/2026-12-27-mihomo-minute-stats"
+        work.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            fixture = Path(tmp) / "lab/mihomo-minutes"
+            (fixture / "patches").mkdir(parents=True)
+            (fixture / "replay.sh").write_bytes((lab / "replay.sh").read_bytes())
+            for name in ("0001-ledger.patch", "0002-trackers.patch", "0003-epochs.patch"):
+                (fixture / "patches" / name).touch()
+            result = subprocess.run(["bash", "replay.sh"], cwd=fixture, capture_output=True,
+                                    text=True, env={"GIT_ALLOW_PROTOCOL": ""})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("0004-route.patch", result.stderr)
+
+
 class BenchmarkTest(unittest.TestCase):
     def test_bench_requires_actual_delivery_and_seal(self):
         bucket = dict(minute(1), rows=[traffic_row(3, 5, 1, 1, "a")])
@@ -194,6 +213,21 @@ class BenchmarkTest(unittest.TestCase):
                 probe.check_delivery(after, (3, 5), reader)
         with self.assertRaises(ValueError):
             probe.check_delivery(after, (3, 5), Reader())
+
+    def test_bench_requires_stable_epoch_direct_and_network(self):
+        after = {"uploadTotal": 6, "downloadTotal": 10}
+        first = dict(minute(1), rows=[traffic_row(3, 5, 4, 4, "a")])
+        for change in [{}, {"origin": 5}, {"terminalType": "Reject"}, {"rule": "Match"}]:
+            with self.subTest(change=change):
+                row = traffic_row(3, 5, 4, change.get("origin", 4), "a")
+                row["labels"].update(change)
+                reader = Reader()
+                reader.accept(page(first, dict(minute(2), rows=[row])), None)
+                if change:
+                    with self.assertRaisesRegex(ValueError, "benchmark attribution"):
+                        probe.check_delivery(after, (6, 10), reader)
+                else:
+                    probe.check_delivery(after, (6, 10), reader)
 
     def test_rotating_serial_order(self):
         self.assertEqual(list(probe.schedule()), [
@@ -225,20 +259,53 @@ class BenchmarkTest(unittest.TestCase):
 
 class LoopbackTest(unittest.TestCase):
     def test_wait_for_tcp_forwarding_after_controller(self):
-        with patch.object(probe, "tcp_pair") as pair, patch.object(probe.time, "sleep"):
-            pair.side_effect = [ConnectionRefusedError(), pair.return_value]
-            probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
-            self.assertEqual(pair.call_count, 2)
-            pair.side_effect = ConnectionRefusedError()
+        with probe.listener(socket.SOCK_STREAM) as server, patch.object(probe.time, "sleep"), \
+                socket.create_connection(server.getsockname()) as client, \
+                patch.object(socket, "create_connection") as connect:
+            connect.side_effect = [ConnectionRefusedError(), client]
+            probe.wait_for_tunnel(server.getsockname(), server)
+            self.assertEqual(connect.call_count, 2)
+            connect.side_effect = ConnectionRefusedError()
             with self.assertRaisesRegex(ValueError, "tunnel startup timeout"):
-                probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
+                probe.wait_for_tunnel(server.getsockname(), server)
+
+    def test_startup_retries_closed_client_without_target(self):
+        with probe.listener(socket.SOCK_STREAM) as tunnel, probe.listener(socket.SOCK_STREAM) as server:
+            server.settimeout(0.2)
+            dial = socket.create_connection
+            calls = []
+
+            def connect(address, timeout):
+                calls.append(address)
+                if len(calls) == 1:
+                    client = dial(address, timeout)
+                    tunnel.accept()[0].close()  # Listener is live but not yet forwarding.
+                    return client
+                return dial(server.getsockname(), timeout)
+
+            with patch.object(socket, "create_connection", connect):
+                probe.wait_for_tunnel(tunnel.getsockname(), server)
+                self.assertEqual(len(calls), 2)
+
+    def test_startup_aborts_on_closed_client_with_pending_target(self):
+        with probe.listener(socket.SOCK_STREAM) as tunnel, probe.listener(socket.SOCK_STREAM) as server, \
+                socket.create_connection(tunnel.getsockname()) as client, \
+                socket.create_connection(server.getsockname()):
+            tunnel.accept()[0].close()
+            client.settimeout(1)
+            self.assertEqual(client.recv(1, socket.MSG_PEEK), b"")
+            with patch.object(socket, "create_connection", return_value=client) as connect:
+                with self.assertRaises(ValueError):
+                    probe.wait_for_tunnel(tunnel.getsockname(), server)
+                connect.assert_called_once()
 
     def test_target_accept_timeout_does_not_retry_with_another_client(self):
-        with patch.object(probe, "tcp_pair") as pair, patch.object(probe.time, "sleep"):
-            pair.side_effect = [TimeoutError(), pair.return_value]
+        with probe.listener(socket.SOCK_STREAM) as tunnel, probe.listener(socket.SOCK_STREAM) as server, \
+                patch.object(socket, "create_connection", wraps=socket.create_connection) as connect:
+            server.settimeout(0.05)
             with self.assertRaises(TimeoutError):
-                probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
-            pair.assert_called_once()
+                probe.wait_for_tunnel(tunnel.getsockname(), server)
+            connect.assert_called_once()
 
     def test_failed_startup_reaps_child_and_removes_config(self):
         with patch.object(probe.subprocess, "Popen") as popen:

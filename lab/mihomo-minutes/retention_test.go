@@ -55,9 +55,13 @@ func TestMinuteRetentionLoad(t *testing.T) {
 		if m.Seq != seq || m.Upload != groups*3 || m.Download != groups*5 || len(m.Rows) != 1025 {
 			t.Fatalf("minute %d: totals or row count", seq)
 		}
-		for _, r := range m.Rows[:1024] {
-			if r.Reason != "" || r.Upload != 3 || r.Download != 5 || r.Observed != seq || len(r.Labels) != 1016 {
-				t.Fatalf("minute %d: invalid detail", seq)
+		// Snapshot sorts by observed and label bytes. With equal observed and
+		// zero-padded indices, the first 1024 admitted keys must appear once each.
+		for i, r := range m.Rows[:1024] {
+			want := fmt.Sprintf(`{"key":"%04d%04d%s"}`, seq, i, pad)
+			if r.Reason != "" || r.Upload != 3 || r.Download != 5 || r.Observed != seq ||
+				len(r.Labels) != 1016 || string(r.Labels) != want {
+				t.Fatalf("minute %d: invalid detail at index %d", seq, i)
 			}
 		}
 		if r := m.Rows[1024]; r.Reason != "overflow" || r.Upload != 3072*3 || r.Download != 3072*5 {
