@@ -91,6 +91,7 @@ class Reader:
 
     def __init__(self):
         self.cursor = None
+        self.latest_by_process = {}
         self.minutes = {}
         self.gaps = []
         self.requests = 0
@@ -146,7 +147,9 @@ class Reader:
         if requested != self.cursor:
             require(staged.keys() <= self.minutes.keys(), "stale response")
             return
+        require(last >= self.latest_by_process.get(process, 0), "latest regressed within process")
         self.minutes.update(deepcopy(staged))
+        self.latest_by_process[process] = last
         self.cursor = (process, end)
         if gap:
             self.gaps.append(gap)
@@ -265,6 +268,7 @@ def exercise(controller, tcp, udp, tcp_addr, udp_addr, config_a, config_b):
     before = controller("/connections")
     start = time.time()
     reader.poll(controller)
+    initial_cursor = reader.cursor
     with tcp_pair(tcp_addr, tcp) as long_pair:
         tcp_exchange(*long_pair, 11, 13)
         controller("/configs", config_b)
@@ -278,6 +282,11 @@ def exercise(controller, tcp, udp, tcp_addr, udp_addr, config_a, config_b):
         require(time.time() // 60 == start // 60, "reload crossed UTC boundary")
         time.sleep(max(0, start + 60 - time.time()))
         reader.poll(controller)
+        first = reader.minutes.get(reader.cursor)
+        require(reader.cursor != initial_cursor and first and not reader.gaps
+                and utc_ns(first["to"]) // MINUTE_NS == start // 60 + 1
+                and (first["upload"], first["download"]) == (103, 125),
+                "first active minute missing or incorrect at second poll")
         tcp_exchange(*long_pair, 43, 47)
     require(time.time() // 60 == start // 60 + 1, "missed second UTC minute")
     time.sleep(max(0, start + 120 - time.time()))

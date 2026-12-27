@@ -58,6 +58,21 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(reader.gaps, ["expired", "restart"])
         self.assertEqual(reader.totals(), (21, 35))
 
+    def test_regressing_latest_keeps_cursor(self):
+        reader = Reader()
+        replies = iter([page(minute(1), minute(2), latest=3), page(latest=2)])
+        with self.assertRaisesRegex(ValueError, "latest"):
+            reader.poll(lambda path: next(replies))
+        self.assertEqual(reader.cursor, ("one", 2))
+        self.assertEqual(reader.totals(), (6, 10))
+        before = copy.deepcopy(vars(reader))
+        with self.assertRaisesRegex(ValueError, "latest"):
+            reader.accept(page(latest=2), reader.cursor)
+        self.assertEqual(vars(reader), before)
+        reader.poll(lambda path: page(minute(3)))
+        self.assertEqual(reader.cursor, ("one", 3))
+        self.assertEqual(reader.totals(), (9, 15))
+
     def test_failed_page_keeps_cursor(self):
         reader = Reader()
         reader.accept(page(minute(1)), None)
@@ -155,15 +170,17 @@ class LoopbackTest(unittest.TestCase):
             self.assertEqual(child.wait.call_count, 2)
             self.assertFalse(Path(popen.call_args.kwargs["cwd"]).exists())
 
-    def test_traffic_and_attribution(self):
-        first = dict(minute(1), upload=103, download=125, rows=[
+    def traffic_minutes(self):
+        first: dict = dict(minute(1), upload=103, download=125, rows=[
             traffic_row(11, 13, 4, 4, "a"), traffic_row(7, 17, 4, 8, "a"),
             traffic_row(19, 23, 8, 8, "b"), traffic_row(29, 31, 8, 8, "b", "ProbeUDP"),
             traffic_row(37, 41, 12, 12, "a")])
         second: dict = dict(minute(2), upload=43, download=47, rows=[traffic_row(43, 47, 4, 12, "a")])
+        return first, second
+
+    def run_traffic(self, at_60, at_120, calls):
         responses = iter([{"uploadTotal": 10, "downloadTotal": 20}, page(), None, None,
-                          page(first), page(second, latest=2), {"uploadTotal": 156, "downloadTotal": 192}])
-        calls = []
+                          at_60, at_120, {"uploadTotal": 156, "downloadTotal": 192}])
 
         def controller(path, payload=None):
             calls.append((path, payload))
@@ -173,7 +190,28 @@ class LoopbackTest(unittest.TestCase):
         with probe.listener(socket.SOCK_STREAM) as tcp, probe.listener(socket.SOCK_DGRAM) as udp, \
                 patch.object(probe.time, "time", side_effect=[1798329610] * 4 + [1798329670] * 2), \
                 patch.object(probe.time, "sleep"):
-            result = probe.exercise(controller, tcp, udp, tcp.getsockname(), udp.getsockname(), "A", "B")
+            return probe.exercise(controller, tcp, udp, tcp.getsockname(), udp.getsockname(), "A", "B")
+
+    def test_delayed_first_minute_fails_at_second_poll(self):
+        first, second = self.traffic_minutes()
+        calls = []
+        with self.assertRaisesRegex(ValueError, "first active minute"):
+            self.run_traffic(page(), page(first, second), calls)
+        self.assertEqual(sum(path.startswith("/traffic") for path, _ in calls), 2)
+
+    def test_wrong_direction_fails_at_second_poll(self):
+        first, second = self.traffic_minutes()
+        for entry in [first, *first["rows"]]:
+            entry["upload"], entry["download"] = entry["download"], entry["upload"]
+        calls = []
+        with self.assertRaisesRegex(ValueError, "first active minute"):
+            self.run_traffic(page(first), page(second), calls)
+        self.assertEqual(sum(path.startswith("/traffic") for path, _ in calls), 2)
+
+    def test_traffic_and_attribution(self):
+        first, second = self.traffic_minutes()
+        calls = []
+        result = self.run_traffic(page(first), page(second), calls)
         self.assertEqual(result["minuteRequests"], 3)
         self.assertEqual(result["gaps"], [])
         self.assertEqual(result["upload"], 146)
