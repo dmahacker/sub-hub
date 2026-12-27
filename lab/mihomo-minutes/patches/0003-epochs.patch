@@ -1,15 +1,16 @@
-From b5b90b3d645d5eb6bb95232d5150ba10e7b6cf96 Mon Sep 17 00:00:00 2001
+From 38e177824b579e2600c39bce8a2f338bcee57f69 Mon Sep 17 00:00:00 2001
 From: Minute Stats Lab <minute-stats@example.invalid>
 Date: Sun, 27 Dec 2026 18:40:21 +0800
 Subject: [PATCH] feat: distinguish route origin from observation epoch
 
 ---
  hub/executor/executor.go              |   6 +
- tunnel/statistic/minute_epoch.go      | 184 +++++++++++++++
- tunnel/statistic/minute_epoch_test.go | 322 ++++++++++++++++++++++++++
+ tunnel/statistic/minute_epoch.go      | 184 ++++++++++++
+ tunnel/statistic/minute_epoch_test.go | 391 ++++++++++++++++++++++++++
+ tunnel/statistic/minutes.go           |  18 +-
  tunnel/statistic/tracker.go           |  23 +-
  tunnel/tunnel.go                      |   6 +-
- 5 files changed, 535 insertions(+), 6 deletions(-)
+ 6 files changed, 619 insertions(+), 9 deletions(-)
  create mode 100644 tunnel/statistic/minute_epoch.go
  create mode 100644 tunnel/statistic/minute_epoch_test.go
 
@@ -236,10 +237,10 @@ index 0000000..350170d
 +}
 diff --git a/tunnel/statistic/minute_epoch_test.go b/tunnel/statistic/minute_epoch_test.go
 new file mode 100644
-index 0000000..c23feb1
+index 0000000..27f7f7f
 --- /dev/null
 +++ b/tunnel/statistic/minute_epoch_test.go
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,391 @@
 +package statistic
 +
 +import (
@@ -249,6 +250,7 @@ index 0000000..c23feb1
 +	"reflect"
 +	"sync"
 +	"testing"
++	"time"
 +
 +	C "github.com/metacubex/mihomo/constant"
 +	P "github.com/metacubex/mihomo/constant/provider"
@@ -529,6 +531,74 @@ index 0000000..c23feb1
 +	}
 +}
 +
++func TestMinuteEpochBucketSample(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		reloadOn int
++		second   int64
++	}{
++		{"fast", 1, 59},
++		{"boundary", 1, 60},
++		{"resample", 2, 120},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			previous := DefaultLedger
++			t.Cleanup(func() { DefaultLedger = previous })
++			t.Cleanup(BeginMinuteConfig)
++			now := time.Unix(0, 0).UTC()
++			var samplesLeft int
++			var b uint64
++			DefaultLedger = NewLedger(func() time.Time {
++				if samplesLeft > 0 {
++					samplesLeft--
++					if samplesLeft == 0 {
++						// B completes before the ledger gets this time sample.
++						b = loadEpoch(epochConfig(epochMarkerB, C.Trojan))
++						now = time.Unix(tc.second, 0).UTC()
++					}
++				}
++				return now
++			})
++			a := loadEpoch(epochConfig(epochMarkerA, C.Vmess))
++			c := epochTCP{&minuteTCP{chain: C.Chain{"DIRECT", "ProbeTCP"}}, C.Chain{"", ""}}
++			conn := NewTCPTrackerAt(c, new(Manager), &C.Metadata{}, nil, 0, 0, true, a)
++			defer conn.Close()
++			now = now.Add(59 * time.Second)
++			if tc.reloadOn == 2 {
++				now = now.Add(time.Second) // force a second sample under the write lock
++			}
++			samplesLeft = tc.reloadOn
++			_, _ = conn.Write(make([]byte, 7))
++			if b == 0 || b == a {
++				t.Fatal("reload did not run during the write")
++			}
++			_, _ = conn.Read(make([]byte, 5)) // stable B, same tracker and bucket
++			from := now.Truncate(time.Minute)
++			now = from.Add(time.Minute)
++			page := minutePage(t, DefaultLedger, "", uint64(tc.second/60))
++			if len(page.Minutes) != 1 || page.Minutes[0].From != from {
++				t.Fatal(page)
++			}
++			m := page.Minutes[0]
++			if m.Upload != 7 || m.Download != 5 || len(m.Rows) != 2 {
++				t.Fatal(m)
++			}
++			for _, row := range m.Rows {
++				var d minuteDimensions
++				if json.Unmarshal(row.Labels, &d) != nil || d.Origin != a || d.Marker != epochMarkerA {
++					t.Fatal(row, d)
++				}
++				if row.Upload == 7 && row.Download == 0 && row.Observed == 0 {
++					continue
++				}
++				if row.Upload != 0 || row.Download != 5 || row.Observed != b {
++					t.Fatalf("minute %v: up=%d down=%d observed=%d (A=%d B=%d)", from, row.Upload, row.Download, row.Observed, a, b)
++				}
++			}
++		})
++	}
++}
++
 +func TestMinuteEpochConcurrent(t *testing.T) {
 +	seal := minuteTrackerClock(t)
 +	t.Cleanup(BeginMinuteConfig)
@@ -562,8 +632,50 @@ index 0000000..c23feb1
 +		}
 +	}
 +}
+diff --git a/tunnel/statistic/minutes.go b/tunnel/statistic/minutes.go
+index 51c54f5..969e608 100644
+--- a/tunnel/statistic/minutes.go
++++ b/tunnel/statistic/minutes.go
+@@ -216,14 +216,26 @@ func (l *Ledger) rotate(now minuteTime) {
+ // Add accepts immutable, prevalidated JSON objects; an empty string means
+ // unsafe dimensions. No parsing or encoding is done on the counting path.
+ func (l *Ledger) Add(labels string, observed uint64, up, down int64) {
++	l.add(labels, observed, up, down, false)
++}
++
++func (l *Ledger) add(labels string, observed uint64, up, down int64, checkEpoch bool) {
+ 	if up == 0 && down == 0 {
+ 		return
+ 	}
+-	key := minuteKey{labels, observed}
++	// A tracker samples observed before entering the ledger. Recheck only
++	// after the final bucket time sample, including a write-lock retry.
++	// Stable epochs are never reused, so a match brackets that sample.
++	key := func() minuteKey {
++		if checkEpoch && observed != MinuteEpoch() {
++			return minuteKey{labels: labels}
++		}
++		return minuteKey{labels, observed}
++	}
+ 	l.mu.RLock()
+ 	now := l.now()
+ 	if now.wall.Before(l.current.boundary()) && !l.current.clockJump(now) {
+-		l.current.add(l.seed, key, up, down)
++		l.current.add(l.seed, key(), up, down)
+ 		l.mu.RUnlock()
+ 		return
+ 	}
+@@ -231,7 +243,7 @@ func (l *Ledger) Add(labels string, observed uint64, up, down int64) {
+ 	l.mu.Lock()
+ 	// Re-sample: another caller may have already rotated the bucket.
+ 	l.rotate(l.now())
+-	l.current.add(l.seed, key, up, down)
++	l.current.add(l.seed, key(), up, down)
+ 	l.mu.Unlock()
+ }
+ 
 diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
-index 5c45702..fdfac3a 100644
+index 5c45702..7720350 100644
 --- a/tunnel/statistic/tracker.go
 +++ b/tunnel/statistic/tracker.go
 @@ -44,11 +44,17 @@ type minuteDimensions struct {
@@ -590,7 +702,7 @@ index 5c45702..fdfac3a 100644
  func (h *minuteHandle) add(up, down int64) {
  	if DefaultLedger != nil {
 -		DefaultLedger.Add(h.key(), 0, up, down)
-+		DefaultLedger.Add(h.key(), MinuteEpoch(), up, down)
++		DefaultLedger.add(h.key(), MinuteEpoch(), up, down, true)
  	}
  }
  
