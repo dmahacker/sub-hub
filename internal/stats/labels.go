@@ -28,6 +28,10 @@ type Labels struct {
 
 func chainLabels(chain []string) Labels {
 	l := Labels{Outbound: OutboundUnknown}
+	// A rejected policy label must not erase an explicit terminal DIRECT.
+	if len(chain) > 0 && chain[0] == "DIRECT" {
+		l.Outbound = OutboundDirect
+	}
 	if len(chain) == 0 || len(chain) > 32 {
 		return l
 	}
@@ -38,9 +42,7 @@ func chainLabels(chain []string) Labels {
 	}
 	l.Chain = chain
 	switch chain[0] {
-	case "DIRECT":
-		l.Outbound = OutboundDirect
-	case "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL":
 	default:
 		l.Candidate = chain[0]
 	}

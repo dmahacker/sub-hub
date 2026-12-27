@@ -67,9 +67,21 @@ func TestLabelsChain(t *testing.T) {
 			t.Errorf("%+v: %+v", tc, l)
 		}
 	}
-	for _, chain := range [][]string{{""}, {"DIRECT", "bad\nname"}, {"https://example.org?token=value"}, {"/path"}, {strings.Repeat("x", 300)}, slices.Repeat([]string{"node"}, 100)} {
+	for _, chain := range [][]string{{""}, {"node", "bad\nname"}, {"https://example.org?token=value"}, {"/path"}, {strings.Repeat("x", 300)}, slices.Repeat([]string{"node"}, 100)} {
 		if l := chainLabels(chain); len(l.Chain) != 0 || l.Candidate != "" || l.Outbound != OutboundUnknown {
 			t.Errorf("unsafe chain retained: %+v", l)
+		}
+	}
+}
+
+func TestLabelsDirectWithUnsafeChain(t *testing.T) {
+	for _, chain := range [][]string{
+		{"DIRECT", "视频/直播"},
+		{"DIRECT", "bad\nname"},
+		append([]string{"DIRECT"}, slices.Repeat([]string{"group"}, 32)...),
+	} {
+		if l := chainLabels(chain); l.Outbound != OutboundDirect || len(l.Chain) != 0 || l.Candidate != "" {
+			t.Errorf("expected direct without unsafe chain: %+v", l)
 		}
 	}
 }
