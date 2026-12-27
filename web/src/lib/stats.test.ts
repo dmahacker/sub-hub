@@ -60,6 +60,36 @@ describe('exploring observed bytes', () => {
     expect(explore(start, { period: 'today' }).offset).toBe(0)
   })
 
+  it('keeps pending choices across pages without filtering until applied, then resets them', () => {
+    const other = { ...airport, key: 'v:b', label: '机场 B' }
+    const first = explore(initialView('home'), { pending: [airport] })
+    const next = explore(first, { offset: 50 })
+    expect(next.pending).toEqual([airport])
+    expect(queryBody(next, now)).toEqual(queryBody({ ...initialView('home'), offset: 50 }, now))
+    const both = explore(next, { pending: [...next.pending, other] })
+    expect(both.offset).toBe(50)
+    const back = explore(both, { offset: 0 })
+    expect(back.pending).toEqual([airport, other])
+    const zero = { upload: 0, download: 0 }
+    const result: Result = {
+      from: now.toISOString(), to: new Date(+now + 60000).toISOString(), granularity: 'minute',
+      rows: [{ ...airport, ...zero, upload: 1 }], totalRows: 51, conflicts: 0, sessions: [], series: [],
+      coverage: { coveredSeconds: 60, expectedSeconds: 60, unknown: zero, instances: [] },
+      summary: { total: { ...zero, upload: 51 }, proxy: { ...zero, upload: 51 }, direct: zero, unknown: zero },
+    }
+    const html = renderToStaticMarkup(createElement(StatsResults, { result, view: back, instances: [offline], change: () => {} }))
+    expect(html).toContain('筛选所选 2 项')
+    expect(html).toMatch(/<input[^>]*checked=""/)
+    expect(explore(both, { pending: [] })).toEqual({ ...initialView('home'), offset: 50 })
+    const applied = explore(both, { add: both.pending })
+    expect(queryBody(applied, now)).toMatchObject({ filters: { provider: ['v:a', 'v:b'] }, offset: 0 })
+    expect(applied.pending).toEqual([])
+    expect(explore(both, { groupBy: 'domain' }).pending).toEqual([])
+    expect(explore(both, { period: 'week' }).pending).toEqual([])
+    expect(explore(both, { instance: '' }).pending).toEqual([])
+    expect(explore(both, { clear: true }).pending).toEqual([])
+  })
+
   it('keeps configuration, attribution and observation separate, even for equal IDs', () => {
     const view = explore(start, { add: [
       { dimension: 'config', key: 'A', label: '配置 A' },
@@ -147,4 +177,31 @@ it('renders historical coverage, distinct empty states, sessions and pre-paginat
   result.sessions = [{ ...offline.identity, id: 'one', instanceId: 'home', from, to }]
   const html = render()
   for (const label of ['运行段', '归属段', '客厅', '旧版', '匹配量', '75%', '机场 A', '25%', '下一页']) expect(html).toContain(label)
+})
+
+it('shows boundary bytes even without covered time, but leaves the trend blank', () => {
+  const from = '2026-03-09T00:04:00+08:00', to = '2026-03-09T00:05:00+08:00'
+  const amount = { upload: 3, download: 17 }, zero = { upload: 0, download: 0 }
+  const coverage = { coveredSeconds: 0, expectedSeconds: 60 }
+  const result: Result = {
+    from, to, granularity: 'minute', rows: [], totalRows: 0, conflicts: 0, sessions: [],
+    series: [{ ...coverage, ...amount, from, to }], coverage: { ...coverage, unknown: amount, instances: [] },
+    summary: { total: amount, proxy: zero, direct: zero, unknown: amount },
+  }
+  const view = initialView(offline.id)
+  const render = () => renderToStaticMarkup(createElement(StatsResults, { result, view, instances: [offline], change: () => {} }))
+  expect(observation(0, 20, false)).toBe('observed')
+  const html = render()
+  expect(html).toContain('观测总量</h3><strong>20 B')
+  expect(html).toContain('整体覆盖 0%')
+  expect(html).toContain('未归因 20 B')
+  expect(html).toContain('分钟边界')
+  expect(html).not.toContain('没有采集数据')
+  expect(trendPath(result.series, 'download', 17)).toBe('')
+  view.filters.push({ dimension: 'domain', key: 'missing', label: '无域名' })
+  expect(render()).toContain('匹配量</h3><strong>20 B')
+  result.summary = { ...result.summary, total: zero, unknown: zero }
+  result.series = [{ ...result.series[0], ...zero }]
+  expect(render()).toContain('未归因 20 B')
+  expect(render()).toContain('没有匹配')
 })

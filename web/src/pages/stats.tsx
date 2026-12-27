@@ -6,7 +6,7 @@ import { api } from '../lib/data'
 import { bytes, fullTime } from '../lib/format'
 import {
   customRange, dimensions, explore, identityNames, initialView, observation, pageSize, presets, queryBody, statusNames, timeRange, total, trendPath,
-  type Change, type Coverage, type Dimension, type Filter, type Instance, type Period, type Result, type Row, type View,
+  type Change, type Coverage, type Dimension, type Instance, type Period, type Result, type Row, type View,
 } from '../lib/stats'
 import { Button, Checkbox, Dot, Empty, FormDialog, Loading, Notice, PageHeader, Select, TextField } from '../ui'
 import { useCollectors } from './collectors'
@@ -45,7 +45,7 @@ function Explorer({ instances }: { instances: Instance[] }) {
   const selected = instances.filter(i => !view.instance || i.id === view.instance)
   const range = timeRange(view.period, new Date())
   const query = useQuery({
-    queryKey: ['stats', view, range.from, range.timezone, selected.map(i => i.id)],
+    queryKey: ['stats', view.period, view.instance, view.groupBy, view.filters, view.offset, range.from, range.timezone, selected.map(i => i.id)],
     // Resolve relative ranges on each poll, including when the day rolls over.
     queryFn: () => api<Result>('POST', '/stats/query', queryBody(view, new Date())),
     enabled: selected.length > 0, refetchInterval: range.current ? 10000 : false, gcTime: 0,
@@ -121,7 +121,7 @@ function CustomPeriod({ range, change, onClose }: { range: ReturnType<typeof tim
 export function StatsResults({ result, view, instances, change }: { result: Result; view: View; instances: Instance[]; change: Update }) {
   const { summary, coverage, sessions } = result
   const filtered = view.filters.length > 0
-  const state = observation(coverage.coveredSeconds, total(summary.total), filtered)
+  const state = observation(coverage.coveredSeconds, total(summary.total), filtered, total(coverage.unknown))
   const name = (id: string) => instances.find(i => i.id === id)?.name ?? id
   const cards = { total: filtered ? '匹配量' : '观测总量', proxy: '代理', direct: '直连', unknown: '未归因' }
   return (
@@ -134,6 +134,7 @@ export function StatsResults({ result, view, instances, change }: { result: Resu
           </div>
         ))}
       </div>}
+      {!coverage.coveredSeconds && state !== 'missing' && <Notice kind="warn">所选时段没有覆盖时长，但分钟边界记录了流量增量。趋势图保留缺口。</Notice>}
       {state === 'missing' && <Notice>
         {instances.every(i => !i.lastSample && !i.lastCommit) ? '还没有采样。' : '所选时段没有采集数据。'}
         这不等于流量为零，请检查采集状态或换个时段。
@@ -224,19 +225,18 @@ function Trend({ result, filtered }: { result: Result; filtered: boolean }) {
 }
 
 function Breakdown({ view, result, change }: { view: View; result: Result; change: Update }) {
-  const { groupBy, offset } = view
+  const { groupBy, offset, pending } = view
   const { rows, totalRows } = result
   const amount = total(result.summary.total)
-  const [selected, setSelected] = useState<Filter[]>([])
   const apply = (row: Row) => {
     if (groupBy === 'instance') change({ instance: row.key })
     else change({ add: [{ dimension: groupBy, key: row.key, label: row.label }] })
   }
   return (
     <>
-      {selected.length > 0 && <div className="inline">
-        <Button kind="primary" onClick={() => { change({ add: selected }); setSelected([]) }}>筛选所选 {selected.length} 项</Button>
-        <Button kind="quiet" onClick={() => setSelected([])}>取消选择</Button>
+      {pending.length > 0 && <div className="inline">
+        <Button kind="primary" onClick={() => change({ add: pending })}>筛选所选 {pending.length} 项</Button>
+        <Button kind="quiet" onClick={() => change({ pending: [] })}>取消选择</Button>
       </div>}
       {rows.length > 0 && <div className="stats-table">
         <table aria-label={`按${dimensions[groupBy]}分组`}>
@@ -247,8 +247,9 @@ function Breakdown({ view, result, change }: { view: View; result: Result; chang
               <tr key={row.key} onClick={() => apply(row)}>
                 <td><div className="inline">
                   {groupBy !== 'instance' && <span onClick={e => e.stopPropagation()}>
-                    <Checkbox label={`选择${row.label}`} checked={selected.some(f => f.key === row.key)} onChange={checked => setSelected(checked
-                      ? [...selected, { dimension: groupBy, key: row.key, label: row.label }] : selected.filter(f => f.key !== row.key))} />
+                    <Checkbox label={`选择${row.label}`} checked={pending.some(f => f.key === row.key)} onChange={checked => change({
+                      pending: checked ? [...pending, { dimension: groupBy, key: row.key, label: row.label }] : pending.filter(f => f.key !== row.key),
+                    })} />
                   </span>}
                   <button className="grow break" title={`筛选${dimensions[groupBy]}`}>{row.label}</button>
                 </div></td>

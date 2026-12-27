@@ -74,16 +74,20 @@ export function timeRange(period: Period, now: Date) {
 }
 
 export interface Filter { dimension: Exclude<Dimension, 'instance'>; key: string; label: string }
-export interface View { period: Period; instance: string; groupBy: Dimension; filters: Filter[]; offset: number }
-export type Change = Partial<Omit<View, 'filters'>> & { add?: Filter[]; remove?: Filter; clear?: boolean }
-export const initialView = (instance: string): View => ({ period: 'today', instance, groupBy: 'provider', filters: [], offset: 0 })
+export interface View { period: Period; instance: string; groupBy: Dimension; filters: Filter[]; offset: number; pending: Filter[] }
+export type Change = { pending: Filter[] } | { offset: number } | {
+  period?: Period; instance?: string; groupBy?: Dimension; add?: Filter[]; remove?: Filter; clear?: boolean
+}
+export const initialView = (instance: string): View => ({ period: 'today', instance, groupBy: 'provider', filters: [], offset: 0, pending: [] })
 
-export function explore(view: View, { add, remove, clear, ...change }: Change): View {
+export function explore(view: View, patch: Change): View {
+  if ('pending' in patch || 'offset' in patch) return { ...view, ...patch }
+  const { add, remove, clear, ...change } = patch
   const filters = clear ? [] : view.filters.filter(f => f.dimension !== remove?.dimension || f.key !== remove.key)
   for (const item of add ?? []) {
     if (!filters.some(f => f.dimension === item.dimension && f.key === item.key)) filters.push(item)
   }
-  return { ...view, offset: 0, ...change, filters }
+  return { ...view, ...change, offset: 0, pending: [], filters }
 }
 
 export const pageSize = 50
@@ -95,9 +99,9 @@ export function queryBody(view: View, now: Date) {
 }
 
 export const total = (a: Amount) => a.upload + a.download
-export function observation(covered: number, amount: number, filtered: boolean) {
-  if (!covered) return 'missing'
+export function observation(covered: number, amount: number, filtered: boolean, overallUnknown = 0) {
   if (amount) return 'observed'
+  if (!covered && !overallUnknown) return 'missing'
   return filtered ? 'unmatched' : 'zero'
 }
 
