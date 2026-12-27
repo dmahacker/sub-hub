@@ -35,13 +35,10 @@ type Window struct {
 func NewWindow(generation int64) *Window { return &Window{generation: generation} }
 
 func (w *Window) Current() Segment {
-	if w.run.ID == "" {
+	if w.proof.Identity.ID == "" {
 		return Segment{State: "unknown"}
 	}
-	// Do not rewrite historical metadata when only the latest publication changes.
-	s := w.proof.Identity
-	s.ID, s.From, s.To = w.run.ID, w.run.From, w.run.To
-	return s
+	return w.proof.Identity
 }
 
 func (w *Window) NeedsFull() bool { return !w.invalidAt.IsZero() }
@@ -51,7 +48,7 @@ func (w *Window) CanReuse(p ProxyView) bool {
 }
 
 func baseRow(l Labels) BucketRow {
-	r := BucketRow{SourceIP: l.SourceIP, Domain: l.Host, Rule: l.Rule, Node: l.Candidate, Outbound: string(OutboundUnknown), UnknownReason: "unknown-outbound"}
+	r := BucketRow{SourceIP: l.SourceIP, Domain: l.Host, Rule: l.Rule, Outbound: string(OutboundUnknown), UnknownReason: "unknown-outbound"}
 	if l.RulePayload != "" {
 		r.Rule += "," + l.RulePayload
 	}
@@ -68,8 +65,8 @@ func baseRow(l Labels) BucketRow {
 
 func (w *Window) resolve(a attribution, observed Segment, proof *Observation) BucketRow {
 	r := a.row
-	if proof != nil && a.proxy {
-		r.Outbound, r.UnknownReason = string(OutboundProxy), ""
+	if proof != nil && a.terminal != "" {
+		r.Outbound, r.UnknownReason, r.Node = string(OutboundProxy), "", a.terminal
 		// A reused output ID can have revised source metadata on the
 		// server. Reject just this mapping, without inventing a switch.
 		if w.proof.output.Nodes[r.Node] != proof.output.Nodes[r.Node] {
@@ -78,7 +75,7 @@ func (w *Window) resolve(a attribution, observed Segment, proof *Observation) Bu
 	}
 	if proof != nil && a.matched {
 		r.Origin, r.Category = observed, a.category
-		if a.proxy {
+		if a.terminal != "" {
 			r.Line, r.Provider, r.Node = a.line, a.provider, a.node
 		}
 	}
@@ -154,21 +151,28 @@ func newSegment(s Segment, from, to time.Time) Segment {
 }
 
 func (w *Window) Observe(o Observation) Batch {
-	if o.Generation != w.generation || o.Sequence <= w.sequence || o.From.IsZero() || o.To.Before(o.From) || o.To.Before(w.proof.To) {
+	if o.Generation != w.generation || o.Sequence <= w.sequence || o.From.IsZero() || o.To.Before(o.From) {
 		return Batch{}
 	}
 	w.sequence = o.Sequence
+	if o.To.Before(w.proof.To) {
+		return w.take()
+	}
 	// A queued response might already be behind a newer frame. It cannot
 	// confirm the whole window, nor can the next check safely bridge it.
 	if o.To.Before(w.lastFrame) {
 		w.invalidAt = w.lastFrame
-		return Batch{}
+		// Previously settled intervals do not depend on this response.
+		return w.take()
 	}
 	if o.Identity.State == "" || o.To.Sub(o.From) > maxPending {
 		o = Observation{From: o.From, To: o.To, Identity: Segment{State: "unknown"}}
 	}
 	o.Identity.CheckedAt = o.To
 	w.advance(o)
+	// Pin live status to the last accepted inspection. A timeout may advance
+	// the historical timeline without giving us any new controller evidence.
+	o.Identity.ID, o.Identity.From, o.Identity.To = w.run.ID, w.run.From, w.run.To
 	w.proof = o
 	if !o.From.Before(w.invalidAt) {
 		w.invalidAt = time.Time{}
@@ -205,15 +209,15 @@ func (w *Window) advance(o Observation) {
 		w.run = newSegment(o.Identity, o.To, o.To)
 	}
 	if len(w.coverage) == 0 {
-		w.ready.Segments = append(w.ready.Segments, w.run)
+		w.recordSegment(w.run)
 	} else {
 		w.finish(w.run, evidence)
 	}
 }
 
 func (w *Window) windowStart(end time.Time) time.Time {
-	if !w.proof.To.IsZero() {
-		return w.proof.To
+	if !w.run.To.IsZero() {
+		return w.run.To
 	}
 	if len(w.coverage) > 0 {
 		return w.coverage[0].From
@@ -224,12 +228,21 @@ func (w *Window) windowStart(end time.Time) time.Time {
 	return end
 }
 
+func (w *Window) recordSegment(s Segment) {
+	// A check may extend the unknown segment just settled by a timeout.
+	if n := len(w.ready.Segments); n > 0 && w.ready.Segments[n-1].ID == s.ID {
+		w.ready.Segments[n-1] = s
+		return
+	}
+	w.ready.Segments = append(w.ready.Segments, s)
+}
+
 func (w *Window) finish(observed Segment, proof *Observation) {
 	if len(w.coverage) == 0 {
 		return
 	}
 	w.ready.Coverage = append(w.ready.Coverage, w.coverage...)
-	w.ready.Segments = append(w.ready.Segments, observed)
+	w.recordSegment(observed)
 	rows := make(map[BucketRow]Bytes, len(w.pending))
 	for a, b := range w.pending {
 		r := w.resolve(a, observed, proof)
@@ -250,9 +263,16 @@ func (w *Window) finish(observed Segment, proof *Observation) {
 }
 
 func (w *Window) degrade() {
-	if len(w.coverage) > 0 {
-		w.finish(newSegment(Segment{State: "unknown"}, w.coverage[0].From, w.lastFrame), nil)
+	if len(w.coverage) == 0 {
+		return
 	}
+	// Settling a window advances the timeline even without a new inspection.
+	// Keep one unknown run, but never extend a previously known identity.
+	if w.run.State != "unknown" {
+		w.run = newSegment(Segment{State: "unknown"}, w.windowStart(w.lastFrame), w.lastFrame)
+	}
+	w.run.To = w.lastFrame
+	w.finish(w.run, nil)
 }
 
 func (w *Window) take() Batch {

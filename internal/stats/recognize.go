@@ -125,20 +125,24 @@ func (o Observation) sameEvidence(next Observation) bool {
 // A proposal is applied only after both sides of the interval agree. A proxy
 // type can be confirmed even when the subscription itself is unrecognized.
 type proposal struct {
-	proxy, matched                 bool
+	terminal                       string
+	matched                        bool
 	category, line, provider, node string
 }
 
 func (o Observation) propose(l Labels) (proposal, bool) {
 	p := o.proxies.Proxies
-	base := proposal{proxy: l.Candidate != "" && proxyNode(p[l.Candidate])}
+	var base proposal
+	if l.Candidate != "" && proxyNode(p[l.Candidate]) {
+		base.terminal = l.Candidate
+	}
 	if len(l.Chain) == 0 || o.output.ID == "" {
 		return base, false
 	}
 	result := base
 	if l.Outbound != OutboundDirect {
 		n, exists := o.output.Nodes[l.Candidate]
-		if !base.proxy || !exists {
+		if base.terminal == "" || !exists {
 			return base, p[l.Chain[0]].Type == ""
 		}
 		result.setNode(n)

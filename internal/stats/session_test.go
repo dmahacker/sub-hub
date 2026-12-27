@@ -50,7 +50,7 @@ func TestSessionSequence(t *testing.T) {
 	external := w.Current()
 	w.Add(c.Push(snapshot(t, 7, 0, 7, long(5), during(2))))
 	switching := onlyRow(t, check("B", 7))
-	if switching.Observed.State != "switching" || switching.Origin.ID != "" || switching.Provider != "" || switching.Outbound != "unknown" {
+	if switching.Observed.State != "switching" || switching.Origin.ID != "" || switching.Provider != "" || switching.Outbound != "unknown" || switching.Node != "" || switching.Chain != manualChain {
 		t.Fatal(switching)
 	}
 	w.Add(c.Push(snapshot(t, 9, 0, 14, long(12), during(2))))
@@ -326,5 +326,73 @@ func TestSessionExternalTypeChange(t *testing.T) {
 	row := onlyRow(t, w.Observe(inspection(external, 3, 3, 3)))
 	if row.Outbound != "unknown" || row.Observed.ID != w.Current().ID {
 		t.Fatal("external type applied across an uncertain boundary", row)
+	}
+}
+
+func TestSessionUnknownTimeout(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(runtimeProof(""), 1, 0, 0))
+	initial := w.Current()
+	for sec := 2; sec <= 32; sec += 2 {
+		w.Add(c.Push(snapshot(t, sec, 0, 1)))
+	}
+	b := w.Observe(inspection(Observation{}, 2, 32, 32))
+	if row := onlyRow(t, b); row.Observed.ID != initial.ID || row.Download != 1 {
+		t.Fatalf("timeout created a second unknown run: %+v", b.Segments)
+	}
+	end := sampleTime.Add(32 * time.Second)
+	if len(b.Segments) != 1 || b.Segments[0].ID != initial.ID || b.Segments[0].State != "unknown" || b.Segments[0].From != initial.From || b.Segments[0].To != end {
+		t.Fatal("overlapping unknown segments", b.Segments)
+	}
+	w.Add(c.Push(snapshot(t, 34, 0, 2)))
+	if row := onlyRow(t, w.Observe(inspection(runtimeProof("A"), 3, 34, 34))); row.Observed.From.Before(end) {
+		t.Fatal("reopened settled coverage", row.Observed)
+	}
+}
+
+func TestSessionLateInspectionsReleaseReady(t *testing.T) {
+	var c Counter
+	w := NewWindow(1)
+	w.Add(c.Push(snapshot(t, 0, 0, 0)))
+	w.Observe(inspection(runtimeProof("A"), 1, 0, 0))
+	initial := w.Current()
+	for round := 1; round <= 3; round++ {
+		end := round * 32
+		for sec := end - 30; sec <= end; sec += 2 {
+			w.Add(c.Push(snapshot(t, sec, 0, int64(sec))))
+		}
+		late := inspection(runtimeProof("B"), int64(round+1), end-2, end-1)
+		if round == 1 {
+			late = inspection(runtimeProof("B"), late.Sequence, -2, -1)
+		}
+		stale := late
+		stale.Generation = 0
+		if b := w.Observe(stale); len(b.Coverage) != 0 || len(b.Rows) != 0 {
+			t.Fatal("old generation consumed ready batch")
+		}
+		b := w.Observe(late)
+		if len(b.Coverage) != 16 || b.Coverage[15].To != sampleTime.Add(time.Duration(end)*time.Second) {
+			t.Fatalf("round %d: got %d settled intervals, want 16", round, len(b.Coverage))
+		}
+		var download int64
+		for _, row := range b.Rows {
+			if row.Observed.State != "unknown" || row.Origin.ID != "" {
+				t.Fatal(row)
+			}
+			download += row.Download
+		}
+		if download != 32 || w.Current() != initial || !w.NeedsFull() {
+			t.Fatal(download, w.Current())
+		}
+	}
+	w.Add(c.Push(snapshot(t, 98, 0, 98)))
+	row := onlyRow(t, w.Observe(inspection(runtimeProof("B"), 5, 98, 98)))
+	if row.Download != 2 || row.Observed.From.Before(sampleTime.Add(96*time.Second)) {
+		t.Fatal("fresh check overlapped previously delivered data", row)
+	}
+	if b := w.Drain(); len(b.Coverage) != 0 || len(b.Rows) != 0 {
+		t.Fatal("duplicate delivery on drain", b)
 	}
 }
