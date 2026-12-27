@@ -28,7 +28,7 @@
 
 下列任务各自列出文件，路径相对工作树。新增 `internal/identity` 仅定义成品快照及标识，`internal/stats` 只依赖其只读模型，通过函数查快照，不反向依赖 service；`internal/store` 负责主库，统计库独立。新 Go 文件的测试放在同目录对应 `_test.go`。每次提交前只暂存该任务文件，并检查 `git diff --cached --check`。
 
-### 1. 先验证标识可行性，再原子保存成品与快照
+### 任务 1：先验证标识可行性，再原子保存成品与快照
 
 文件：`internal/core/marker_test.go`、`internal/identity/output.go`、`internal/render/{render,mihomo}.go`、`internal/service/{generate.go,service_test.go}`、`internal/store/{identity.go,store.go,store_test.go}`。
 
@@ -38,7 +38,7 @@
 - [ ] 定义 `identity.Output{ID,Device,ContentKey string; GeneratedAt time.Time; ...}`，保存分组角色、关系、节点来源和规范规则标签。新增 `Store.IdentityByContent(device,key string)` 与 `Store.Identity(id string)` 返回 `(identity.Output,error)`。使用未标记渲染字节的摘要作内部键，外部标识用随机 128 位十六进制串，查重后复用。保留前缀，冲突拒绝。使用 `render.IR` 追加标记后再渲染、校验（含缺 GEO 分支）、计算最终 ETag；为 `SaveOutput` 引入事务，同步更新成品、当前指针和快照，旧库升级不假定已有标记，失败保持旧值。清理已替换超过 35 天的非当前快照。
 - [ ] 运行 `go test ./internal/{core,render,store,service,httpapi}`，预期通过，确认缓存下载正常。提交 `feat: identify generated subscriptions without exposing credentials`。
 
-### 2. 纯内存快照计数与基础维度
+### 任务 2：纯内存快照计数与基础维度
 
 文件：`internal/stats/{frame,counter,labels}.go` 及对应测试。
 
@@ -47,7 +47,7 @@
 - [ ] 实现 `DecodeFrame(raw []byte, at time.Time) (Frame,error)`、`(*Counter).Push(f Frame) Interval` 和 `Reset()`。区分缺失和零，按规格第 1–4 条先做双方向守恒；`Interval` 含覆盖区间、冲突、带临时连接键的增量，基础标签不借用当前发布配置。维护在场连接集合（含无流量连接）；消失即释放。仅允许合规有限长度标签。
 - [ ] 重跑上述测试，验证每方向 `sum(rows)==delta`。提交 `feat: reconcile connection and global traffic deltas`。
 
-### 3. 运行版本、切换窗口与连接归属
+### 任务 3：运行版本、切换窗口与连接归属
 
 文件：`internal/stats/{recognize,session}.go` 及对应测试。
 
@@ -57,7 +57,7 @@
 - [ ] 定义 `Recognize(p ProxyView, r RuleView, lookup Lookup) Observation`，`Lookup` 按标识返回快照和是否当前。对比有序规范规则和组成员，不比较动态状态。`(*Window).Observe(o Observation) Batch`、`Add(i Interval)`、`Drain() Batch` 在单一事件循环运行；用实例世代和递增检查序号拒绝过时结果。检查结果含起止时间，重叠边界不确定时降级。无可靠身份仍记基础标签。按实例、分钟、观测段、连接来源段和维度聚合；确认的活跃连接记住原标签，不存原始帧。未决窗口最多 30 秒，超限降级。全局残差不指派来源。
 - [ ] 重跑任务 2、3 测试，预期全绿。提交 `feat: preserve observed sessions and long-lived connection origins`。
 
-### 4. 独立统计库和生命周期
+### 任务 4：独立统计库和生命周期
 
 文件：`internal/stats/{store,instances,retention}.go` 及对应测试。
 
@@ -66,7 +66,7 @@
 - [ ] 实现 `Open(dir string) (*DB,error)`、`(*DB).Commit(ctx context.Context,b Batch) error`、`Purge(ctx context.Context,before time.Time) error`。实例表、运行段、分钟组合、覆盖和冲突同库；批次带唯一顺序号防重放，写事务核对世代。按实例和时间索引，零字节不扩展标签表。清空递增世代，分批清理并保留仍被引用的段摘要。管理接口返回的实例类型不含 secret。
 - [ ] 重跑本任务测试，预期通过。提交 `feat: store bounded traffic history separately from subscriptions`。
 
-### 5. 只读客户端及后台采集
+### 任务 5：只读客户端及后台采集
 
 文件：`go.mod`、必要时 `go.sum`、`internal/stats/{client,manager}.go` 及对应测试。
 
@@ -76,7 +76,7 @@
 - [ ] 实现 `NewManager(db *DB,lookup Lookup) *Manager`、`(*Manager).Run(ctx context.Context)`，身份检查与持续收帧分开，合并紧急检查；每实例串行处理事件，按全局约束调度，等待旧任务退出再切换。批次积压受限，写失败停止采集，不跨缺口补差；退出限时提交，按日清理。
 - [ ] `go test -race ./internal/stats` 预期通过且无竞争。提交 `feat: collect read-only Mihomo snapshots in the background`。
 
-### 6. 按时间和维度查询
+### 任务 6：按时间和维度查询
 
 文件：`internal/stats/query.go`、`internal/stats/query_test.go`。
 
@@ -85,7 +85,7 @@
 - [ ] 实现 `(*DB).Query(ctx context.Context,q Query,now time.Time) (Result,error)`。输入 `from,to,timezone,instances,groupBy,filters,offset,limit`；九维加 `chain,config,originSession,observedSession`，固定枚举，参数化查询。返回 `summary,series,rows,totalRows,coverage,conflicts,sessions,granularity`；筛选前实例级覆盖与总体未归因单列。按 ≤6 小时、≤7 天、更长分别用分钟、小时、当地日粒度；缺失桶显式标注。
 - [ ] 在 `query_test.go` 增加 `BenchmarkQuery`：生成 35 天、每分钟 20 个非零组合，计时查询整月按域名分组和按配置筛选。重跑测试并运行 `go test ./internal/stats -bench Query -benchmem`，记录耗时、内存和库大小。提交 `feat: query traffic by time, session and route dimensions`。
 
-### 7. 管理 API 和服务集成
+### 任务 7：管理 API 和服务集成
 
 文件：`internal/httpapi/{httpapi,stats,stats_test}.go`、`cmd/subhub/{main,main_test}.go`。
 
@@ -94,7 +94,7 @@
 - [ ] `serve` 并行运行原调度器和可选管理器，等待退出再关库；主库查询只提供快照。扩展 `httpapi.Options` 和现有受保护 `routes()`：`GET/POST /api/stats/instances`、`PUT/DELETE /api/stats/instances/{id}`、`POST /api/stats/instances/test`、`POST /api/stats/instances/{id}/clear`、`POST /api/stats/query`（只读，请求体传筛选避免访问日志泄漏）。启用前做连通性检查，地址不可原地更换。返回状态时间和库大小；库不可用仅统计相关端点 503。
 - [ ] 运行 `go test ./internal/httpapi ./cmd/subhub ./internal/stats`，预期通过。提交 `feat: expose authenticated statistics and collector settings`。
 
-### 8. 设置和统计页面、端到端验收
+### 任务 8：设置和统计页面、端到端验收
 
 文件：`web/src/app.tsx`、`web/src/pages/{settings,collectors,stats}.tsx`、`web/src/lib/{stats,stats.test}.ts`、`web/src/styles.css`、`README.md`。
 
