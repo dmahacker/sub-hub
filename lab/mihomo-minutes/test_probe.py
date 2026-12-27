@@ -1,0 +1,223 @@
+import copy
+import json
+import socket
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import probe
+from probe import Reader
+
+
+def minute(seq):
+    return {"seq": seq, "from": f"2026-12-27T00:{seq - 1:02}:00Z",
+            "to": f"2026-12-27T00:{seq:02}:00Z", "coveredMs": 60000, "gap": "",
+            "upload": 3, "download": 5,
+            "rows": [{"labels": {}, "observed": 0, "reason": "unsafe",
+                      "upload": 3, "download": 5}]}
+
+
+def page(*minutes, process="one", earliest=1, latest=None, gap=""):
+    last = minutes[-1]["seq"] if minutes else 0
+    if latest is None:
+        latest = last
+    return {"process": process, "version": 1, "earliest": earliest if latest else 0,
+            "latest": latest, "gap": gap, "more": bool(minutes and last < latest),
+            "minutes": list(minutes)}
+
+
+class ReaderTest(unittest.TestCase):
+    def test_replay_restart_expiry(self):
+        reader = Reader()
+        first = page(minute(1))
+        reader.accept(first, None)
+        # Three sealed minutes accrued offline: resume in two requests.
+        replies = iter([page(minute(2), minute(3), latest=4), page(minute(4))])
+        paths = []
+
+        def get(path):
+            paths.append(path)
+            return next(replies)
+
+        reader.poll(get)
+        self.assertEqual(paths, ["/traffic/minutes?process=one&after=1",
+                                 "/traffic/minutes?process=one&after=3"])
+        reader.accept(first, None)
+        self.assertEqual(reader.cursor, ("one", 4))
+        self.assertEqual(reader.totals(), (12, 20))
+        reader.accept(page(minute(6), minute(7), earliest=6, latest=15, gap="expired"),
+                      reader.cursor)
+        self.assertNotIn(("one", 5), reader.minutes)
+        reader.accept(page(process="two", gap="restart"), reader.cursor)
+        self.assertEqual(reader.cursor, ("two", 0))
+        reader.accept(page(minute(1), process="two"), reader.cursor)
+        reader.accept(first, None)
+        self.assertEqual(reader.cursor, ("two", 1))
+        self.assertEqual(reader.gaps, ["expired", "restart"])
+        self.assertEqual(reader.totals(), (21, 35))
+
+    def test_failed_page_keeps_cursor(self):
+        reader = Reader()
+        reader.accept(page(minute(1)), None)
+        before = copy.deepcopy(vars(reader))
+        for change in [{"seq": 4}, {"seq": 2}, {"upload": 4}, {"download": False},
+                       {"rows": []}, {"rows": [{}]}, {"coveredMs": 60001},
+                       {"to": "2026-12-27T00:02:59Z"}, {"gap": "clock"},
+                       {"from": "2026-12-27T00:02:00.000000001Z"}]:
+            bad = page(minute(2), minute(3))
+            bad["minutes"][1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reader.accept(bad, reader.cursor)
+            self.assertEqual(vars(reader), before)
+        for bad in [page(minute(3)), page(minute(2), process="two"),
+                    page(minute(2), gap="expired"), page(minute(2), latest=14),
+                    page(minute(2), minute(3), minute(4)), page(),
+                    dict(page(minute(2)), more=True), dict(page(minute(2)), version=True)]:
+            with self.subTest(page=bad), self.assertRaises(ValueError):
+                reader.accept(bad, reader.cursor)
+            self.assertEqual(vars(reader), before)
+        reader.accept(page(minute(2), minute(3)), reader.cursor)
+        self.assertEqual(reader.totals(), (9, 15))
+
+    def test_partial_coverage(self):
+        reader = Reader()
+        partial = minute(1)
+        partial.update({"from": "2026-12-27T00:00:43.123456789Z", "coveredMs": 16876})
+        with self.assertRaises(ValueError):
+            reader.accept(page(dict(partial, coveredMs=60000)), None)
+        reader.accept(page(partial), None)
+        self.assertEqual(reader.minutes["one", 1]["coveredMs"], 16876)
+        jumped = dict(minute(10), seq=2, gap="clock", to="2026-12-27T00:09:10Z", coveredMs=10000)
+        with self.assertRaises(ValueError):
+            reader.accept(page(dict(jumped, coveredMs=60000), gap="clock"), reader.cursor)
+        rolled_back = dict(minute(5), seq=3, gap="clock")
+        reader.accept(page(jumped, rolled_back, gap="clock"), reader.cursor)
+        self.assertEqual(reader.cursor, ("one", 3))
+        self.assertEqual(reader.gaps, ["clock"])
+        self.assertEqual(reader.totals(), (9, 15))
+
+    def test_empty_and_coincident_clock_gap(self):
+        reader = Reader()
+        empty = dict(minute(1), upload=0, download=0, rows=[])
+        reader.accept(page(empty), None)
+        clock = dict(minute(1), gap="clock", to=empty["from"], coveredMs=0)
+        reader.accept(page(clock, process="two", gap="restart"), reader.cursor)
+        self.assertEqual(reader.minutes["two", 1]["gap"], "clock")
+        self.assertEqual(reader.totals(), (3, 5))
+
+    def test_inconsistent_window_and_replay(self):
+        reader = Reader()
+        updated = minute(1)
+        reader.accept(page(updated), None)
+        with self.assertRaises(ValueError):
+            reader.accept(page(minute(2), earliest=2), reader.cursor)
+        updated["rows"][0]["reason"] = "overflow"
+        with self.assertRaises(ValueError):
+            reader.accept(page(updated), None)
+        self.assertEqual(reader.cursor, ("one", 1))
+        self.assertEqual(reader.minutes["one", 1], minute(1))
+
+    def test_bad_group_rolls_back_whole_page(self):
+        reader = Reader()
+        row = traffic_row(3, 5, 1, 2, "a")
+        for bad in [dict(row, observed=2**64), dict(row, observed=-1),
+                    dict(row, labels=dict(row["labels"], origin=False)),
+                    dict(row, labels="{}"), dict(row, reason="overflow")]:
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                reader.accept(page(minute(1), dict(minute(2), rows=[bad])), None)
+            self.assertIsNone(reader.cursor)
+            self.assertEqual(reader.minutes, {})
+        with self.assertRaises(ValueError):
+            reader.accept(page(dict(minute(1), rows=[row, row], upload=6, download=10)), None)
+        reader.accept(page(dict(minute(1), rows=[row, dict(row, observed=1)], upload=6, download=10)), None)
+        self.assertEqual(reader.totals(), (6, 10))
+
+
+def traffic_row(up, down, origin, observed, marker, group="ProbeTCP"):
+    return {"labels": {"origin": origin, "marker": marker * 32,
+                       "sourceIP": "127.0.0.1", "host": "", "rule": "Network",
+                       "rulePayload": "", "chain": ["DIRECT", group], "terminalType": "Direct"},
+            "observed": observed, "reason": "", "upload": up, "download": down}
+
+
+class LoopbackTest(unittest.TestCase):
+    def test_failed_startup_reaps_child_and_removes_config(self):
+        with patch.object(probe.subprocess, "Popen") as popen:
+            child = popen.return_value.__enter__.return_value
+            child.poll.return_value = 1
+            child.wait.side_effect = [probe.subprocess.TimeoutExpired("stub", 5), 0]
+            with self.assertRaisesRegex(ValueError, "startup"):
+                probe.verify(Path(__file__))
+            child.terminate.assert_called_once()
+            child.kill.assert_called_once()
+            self.assertEqual(child.wait.call_count, 2)
+            self.assertFalse(Path(popen.call_args.kwargs["cwd"]).exists())
+
+    def test_traffic_and_attribution(self):
+        first = dict(minute(1), upload=103, download=125, rows=[
+            traffic_row(11, 13, 4, 4, "a"), traffic_row(7, 17, 4, 8, "a"),
+            traffic_row(19, 23, 8, 8, "b"), traffic_row(29, 31, 8, 8, "b", "ProbeUDP"),
+            traffic_row(37, 41, 12, 12, "a")])
+        second: dict = dict(minute(2), upload=43, download=47, rows=[traffic_row(43, 47, 4, 12, "a")])
+        responses = iter([{"uploadTotal": 10, "downloadTotal": 20}, page(), None, None,
+                          page(first), page(second, latest=2), {"uploadTotal": 156, "downloadTotal": 192}])
+        calls = []
+
+        def controller(path, payload=None):
+            calls.append((path, payload))
+            return next(responses)
+
+        # Stand in for both forwards with direct loopback sockets; no Mihomo here.
+        with probe.listener(socket.SOCK_STREAM) as tcp, probe.listener(socket.SOCK_DGRAM) as udp, \
+                patch.object(probe.time, "time", side_effect=[1798329610] * 4 + [1798329670] * 2), \
+                patch.object(probe.time, "sleep"):
+            result = probe.exercise(controller, tcp, udp, tcp.getsockname(), udp.getsockname(), "A", "B")
+        self.assertEqual(result["minuteRequests"], 3)
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual(result["upload"], 146)
+        self.assertEqual(result["download"], 172)
+        self.assertEqual([p for path, p in calls if path == "/configs"], ["B", "A"])
+        self.assertEqual([path for path, _ in calls if path.startswith("/traffic")],
+                         ["/traffic/minutes", "/traffic/minutes?process=one&after=0",
+                          "/traffic/minutes?process=one&after=1"])
+        second["rows"][0]["labels"]["origin"] = 12
+        with self.assertRaises(ValueError):
+            probe.check_rows(first, second)
+
+    def test_controller_rejects_bad_responses(self):
+        seen = []
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization") == "Bearer stub")
+                self.send_response(503 if self.path == "/busy" else 200)
+                if self.path == "/short":
+                    self.send_header("Content-Length", "10")
+                self.end_headers()
+                if self.path == "/short":
+                    self.wfile.write(b"{}")
+                elif self.path == "/data":
+                    self.wfile.write(json.dumps(page()).encode())
+                elif self.path == "/truncated":
+                    self.wfile.write(b'{"process":')
+
+        with HTTPServer(("127.0.0.1", 0), Stub) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+            thread.start()
+            try:
+                controller = probe.Controller(server.server_port, "stub")
+                self.assertEqual(controller("/data"), page())
+                with patch.object(probe, "MAX_BODY", 10), self.assertRaises(ValueError):
+                    controller("/data")
+                for path in ("/truncated", "/busy", "/short"):
+                    with self.assertRaises(ValueError):
+                        controller(path)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(seen, [True] * 5)
