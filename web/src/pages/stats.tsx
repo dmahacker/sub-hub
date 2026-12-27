@@ -12,6 +12,13 @@ import { Button, Checkbox, Dot, Empty, FormDialog, Loading, Notice, PageHeader, 
 import { useCollectors } from './collectors'
 
 type Update = (change: Change) => void
+
+function TrafficDot({ dimension, value }: { dimension: Dimension; value: string }) {
+  if (value === ':direct' || (dimension === 'outbound' && value === 'v:direct')) return <Dot color="sage" />
+  if (value === ':own' || (dimension === 'outbound' && value === 'v:proxy')) return <Dot color="blue" />
+  if (value === ':missing' || (dimension === 'outbound' && value === 'v:unknown')) return <Dot color="slate" />
+  return null
+}
 function percent(ratio: number) {
   if (ratio > 0 && ratio < 0.001) return '<0.1%'
   if (ratio < 1 && ratio > 0.999) return '>99.9%'
@@ -70,6 +77,7 @@ function Explorer({ instances }: { instances: Instance[] }) {
           <strong>已筛选</strong>
           {view.filters.map(f => (
             <Button key={`${f.dimension}:${f.key}`} className="stats-filter" onClick={() => change({ remove: f })}>
+              <TrafficDot dimension={f.dimension} value={f.key} />
               <span>{dimensions[f.dimension]} · {f.label}</span><X size={14} aria-label="移除" />
             </Button>
           ))}
@@ -251,6 +259,7 @@ function Breakdown({ view, result, change }: { view: View; result: Result; chang
                       pending: checked ? [...pending, { dimension: groupBy, key: row.key, label: row.label }] : pending.filter(f => f.key !== row.key),
                     })} />
                   </span>}
+                  <TrafficDot dimension={groupBy} value={row.key} />
                   <button className="grow break" title={`筛选${dimensions[groupBy]}`}>{row.label}</button>
                 </div></td>
                 <td>{bytes(row.download)}</td><td>{bytes(row.upload)}</td><td><strong>{bytes(total(row))}</strong></td>

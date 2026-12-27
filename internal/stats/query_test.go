@@ -146,6 +146,70 @@ func TestQueryAttribution(t *testing.T) {
 	}
 }
 
+func TestQueryOutboundLabels(t *testing.T) {
+	for value, want := range map[string]string{"direct": "直连", "proxy": "代理", "unknown": "未识别"} {
+		key, label := queryKey("outbound", value)
+		if key != "v:"+value || label != want {
+			t.Errorf("%s: got %q %q", value, key, label)
+		}
+	}
+}
+
+func TestQueryTrafficLabels(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t, t.TempDir())
+	in := dbMust[Instance](t)(db.CreateInstance(ctx, "home", "ws://router:9090", "", true))
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	s := Segment{ID: "s", State: "latest", From: at, To: at.Add(time.Minute)}
+	rows := []BucketRow{
+		{Minute: at, Observed: s, Outbound: "direct", Provider: DBNotApplicable, Line: DBNotApplicable, Node: DBNotApplicable, Download: 40},
+		{Minute: at, Observed: s, Outbound: "proxy", Provider: DBNotApplicable, Line: "L", Node: "N", Upload: 20},
+		{Minute: at, Observed: s, Outbound: "proxy", Provider: "直连", Download: 10},
+		{Minute: at, Observed: s, Outbound: "proxy", Provider: "自建节点", Download: 5},
+		{Minute: at, Observed: s, Outbound: "proxy", Upload: 3},
+	}
+	if err := db.Commit(ctx, Batch{InstanceID: in.ID, Generation: in.Generation, Sequence: 1, Rows: rows}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dim string, filters map[string][]string) Result {
+		q := Query{From: at, To: s.To, Timezone: "UTC", GroupBy: dim, Filters: filters}
+		return dbMust[Result](t)(db.Query(ctx, q, s.To))
+	}
+	all := run("provider", nil)
+	want := []QueryRow{
+		{Key: ":direct", Label: "直连", QueryAmount: QueryAmount{Download: 40}},
+		{Key: ":own", Label: "自建节点", QueryAmount: QueryAmount{Upload: 20}},
+		{Key: "v:直连", Label: "直连", QueryAmount: QueryAmount{Download: 10}},
+		{Key: "v:自建节点", Label: "自建节点", QueryAmount: QueryAmount{Download: 5}},
+		{Key: ":missing", Label: "未识别", QueryAmount: QueryAmount{Upload: 3}},
+	}
+	if all.TotalRows != len(want) || all.Summary.Total != (QueryAmount{23, 55}) {
+		t.Fatalf("provider breakdown: %+v", all.Rows)
+	}
+	for i, row := range want {
+		filtered := run("node", map[string][]string{"provider": {row.Key}})
+		if all.Rows[i] != row || filtered.Summary.Total != row.QueryAmount {
+			t.Fatalf("want %+v; got %+v, filtered %+v", row, all.Rows[i], filtered.Summary)
+		}
+	}
+	for _, dim := range []string{"line", "node"} {
+		got := run(dim, map[string][]string{dim: {":direct"}})
+		if len(got.Rows) != 1 || got.Rows[0] != want[0] {
+			t.Fatalf("%s direct: %+v", dim, got.Rows)
+		}
+	}
+	for _, keys := range [][]string{{":direct", ":own"}, {":na"}} {
+		got := run("domain", map[string][]string{"provider": keys})
+		if got.Summary.Total != (QueryAmount{20, 40}) || got.Rows[0].Label != "无域名" {
+			t.Fatalf("combined %v: %+v", keys, got.Rows)
+		}
+	}
+	mixed := run("node", map[string][]string{"provider": {":own", "v:直连"}, "line": {"v:L"}})
+	if mixed.Summary.Total != want[1].QueryAmount || mixed.Rows[0].Label != "N" {
+		t.Fatalf("mixed filters: %+v", mixed.Rows)
+	}
+}
+
 func TestQueryCalendar(t *testing.T) {
 	ctx := t.Context()
 	db := openTestDB(t, t.TempDir())

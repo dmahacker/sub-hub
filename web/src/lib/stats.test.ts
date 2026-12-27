@@ -191,6 +191,26 @@ it('renders historical coverage, distinct empty states, sessions and pre-paginat
   for (const label of ['运行段', '归属段', '客厅', '旧版', '匹配量', '75%', '机场 A', '25%', '下一页']) expect(html).toContain(label)
 })
 
+it('distinguishes special traffic rows from identically named providers by key', () => {
+  const zero = { upload: 0, download: 0 }
+  const rows = [
+    { key: ':direct', label: '直连' }, { key: ':own', label: '自建节点' },
+    { key: ':missing', label: '未识别' }, { key: 'v:直连', label: '直连' },
+  ].map(row => ({ ...row, upload: 1, download: 0 }))
+  const result: Result = {
+    from: now.toISOString(), to: new Date(+now + 60000).toISOString(), granularity: 'minute',
+    rows, totalRows: 4, conflicts: 0, sessions: [], series: [],
+    coverage: { coveredSeconds: 60, expectedSeconds: 60, unknown: zero, instances: [] },
+    summary: { total: { ...zero, upload: 4 }, proxy: { ...zero, upload: 3 }, direct: rows[0], unknown: zero },
+  }
+  const view = initialView(offline.id)
+  const html = renderToStaticMarkup(createElement(StatsResults, { result, view, instances: [offline], change: () => {} }))
+  const body = html.split('<tbody>')[1].split('</tbody>')[0]
+  expect(body.match(/data-color="[^"]+"/g)).toEqual(['data-color="sage"', 'data-color="blue"', 'data-color="slate"'])
+  const add = rows.slice(0, 2).map(row => ({ ...row, dimension: 'provider' as const }))
+  expect(queryBody(explore(view, { add }), now).filters).toEqual({ provider: [':direct', ':own'] })
+})
+
 it('shows boundary bytes even without covered time, but leaves the trend blank', () => {
   const from = '2026-03-09T00:04:00+08:00', to = '2026-03-09T00:05:00+08:00'
   const amount = { upload: 3, download: 17 }, zero = { upload: 0, download: 0 }

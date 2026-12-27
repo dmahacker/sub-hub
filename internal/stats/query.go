@@ -90,10 +90,16 @@ type Result struct {
 // connection's origin, even when that segment is outside the requested range.
 var queryColumns = map[string]string{
 	"instance": "b.instance_id", "sourceIP": "l.source_ip", "domain": "l.domain",
-	"rule": "l.rule", "category": "l.category", "line": "l.line", "provider": "l.provider",
-	"node": "l.node", "outbound": "l.outbound", "chain": "l.chain",
+	"rule": "l.rule", "category": "l.category", "line": "l.line",
+	// Only a confirmed self-hosted proxy has a non-applicable provider.
+	// Use a query-only NUL-prefixed value (not a valid name) for both
+	// grouping and filtering, including data collected before the split.
+	"provider": `CASE WHEN l.provider=char(0) AND l.outbound='proxy' THEN char(0)||'own' ELSE l.provider END`,
+	"node":     "l.node", "outbound": "l.outbound", "chain": "l.chain",
 	"config": "coalesce(s.config,'')", "originSession": "b.origin", "observedSession": "b.observed",
 }
+
+const queryOwn = DBNotApplicable + "own"
 
 func queryRawID(dim string) bool {
 	return dim == "instance" || dim == "config" || dim == "originSession" || dim == "observedSession"
@@ -105,9 +111,18 @@ func queryKey(dim, value string) (key, label string) {
 		if dim == "domain" {
 			return ":missing", "无域名"
 		}
-		return ":missing", "未知"
+		return ":missing", "未识别"
+	case queryOwn:
+		return ":own", "自建节点"
 	case DBNotApplicable:
+		if dim == "provider" || dim == "line" || dim == "node" {
+			return ":direct", "直连"
+		}
 		return ":na", "不适用"
+	}
+	if dim == "outbound" {
+		label = map[string]string{"direct": "直连", "proxy": "代理", "unknown": "未识别"}[value]
+		return "v:" + value, label
 	}
 	if queryRawID(dim) {
 		return value, value
@@ -124,6 +139,16 @@ func queryValue(dim, key string) (string, error) {
 		return "", nil
 	case ":na":
 		return DBNotApplicable, nil
+	case ":direct":
+		if dim == "provider" || dim == "line" || dim == "node" {
+			return DBNotApplicable, nil
+		}
+		return "", ErrInvalidQuery
+	case ":own":
+		if dim == "provider" {
+			return queryOwn, nil
+		}
+		return "", ErrInvalidQuery
 	}
 	if queryRawID(dim) {
 		return key, nil
@@ -163,6 +188,10 @@ func (q Query) trafficSQL() (string, []any, error) {
 				return "", nil, err
 			}
 			values[i] = v
+			if dim == "provider" && key == ":na" {
+				// Older clients selected both direct and self-hosted traffic.
+				values = append(values, queryOwn)
+			}
 		}
 		conditions = append(conditions, column+" IN (SELECT value FROM json_each(?))")
 		args = append(args, queryList(values))
