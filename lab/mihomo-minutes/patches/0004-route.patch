@@ -1,0 +1,348 @@
+From a3a82e3be7127c1460a09744543fad14ed136483 Mon Sep 17 00:00:00 2001
+From: Minute Stats Lab <minute-stats@example.invalid>
+Date: Sun, 27 Dec 2026 17:52:01 +0800
+Subject: [PATCH] feat: expose sealed minutes on authenticated controllers
+
+---
+ hub/route/minutes.go      |  86 +++++++++++++++
+ hub/route/minutes_test.go | 223 ++++++++++++++++++++++++++++++++++++++
+ hub/route/server.go       |   3 +
+ 3 files changed, 312 insertions(+)
+ create mode 100644 hub/route/minutes.go
+ create mode 100644 hub/route/minutes_test.go
+
+diff --git a/hub/route/minutes.go b/hub/route/minutes.go
+new file mode 100644
+index 0000000..a8a0492
+--- /dev/null
++++ b/hub/route/minutes.go
+@@ -0,0 +1,86 @@
++package route
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"net/url"
++	"strconv"
++	"sync"
++
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/metacubex/http"
++)
++
++// One in-flight snapshot across controllers, including the network write.
++// This lock is independent of the ledger and never queues readers.
++var minuteReader sync.Mutex
++
++func minuteCursor(raw string) (string, uint64, bool) {
++	if raw == "" {
++		return "", 0, true
++	}
++	// The process UUID and decimal uint64 fit even when percent-encoded.
++	if len(raw) > 256 {
++		return "", 0, false
++	}
++	q, err := url.ParseQuery(raw)
++	if err != nil || len(q) != 2 || len(q["process"]) != 1 || len(q["after"]) != 1 || q.Get("process") == "" {
++		return "", 0, false
++	}
++	after, err := strconv.ParseUint(q.Get("after"), 10, 64)
++	return q.Get("process"), after, err == nil
++}
++
++func trafficMinutes(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Cache-Control", "no-store")
++	process, after, ok := minuteCursor(r.URL.RawQuery)
++	if !ok || len(r.Header.Values("Upgrade")) != 0 {
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	if !minuteReader.TryLock() {
++		w.WriteHeader(http.StatusServiceUnavailable)
++		return
++	}
++	defer minuteReader.Unlock()
++
++	page, err := statistic.DefaultLedger.Page(process, after)
++	if err != nil {
++		w.WriteHeader(http.StatusBadRequest)
++		return
++	}
++	body, err := encodeMinutePage(page, 4<<20)
++	if err != nil {
++		w.WriteHeader(http.StatusInternalServerError)
++		return
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_, _ = w.Write(body)
++}
++
++func encodeMinutePage(page statistic.Page, limit int) ([]byte, error) {
++	var buf bytes.Buffer
++	enc := json.NewEncoder(&buf)
++	// Keep prevalidated JSON labels within their ledger byte bound. At most
++	// two buckets of 1024 such labels plus row metadata enter the encoder.
++	enc.SetEscapeHTML(false)
++	for {
++		if err := enc.Encode(page); err != nil {
++			return nil, err
++		}
++		if buf.Len() <= limit {
++			return buf.Bytes(), nil
++		}
++		if len(page.Minutes) < 2 {
++			return nil, errors.New("minute exceeds page limit")
++		}
++		page.Minutes = page.Minutes[:1]
++		page.More = true
++		if page.Gap == "clock" {
++			page.Gap = page.Minutes[0].Gap
++		}
++		buf.Reset()
++	}
++}
+diff --git a/hub/route/minutes_test.go b/hub/route/minutes_test.go
+new file mode 100644
+index 0000000..10e407f
+--- /dev/null
++++ b/hub/route/minutes_test.go
+@@ -0,0 +1,223 @@
++package route
++
++import (
++	"encoding/json"
++	"io"
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++)
++
++const minutePath = "/traffic/minutes"
++
++func testMinuteLedger(t *testing.T, now *time.Time) *statistic.Ledger {
++	t.Helper()
++	old := statistic.DefaultLedger
++	t.Cleanup(func() { statistic.DefaultLedger = old })
++	statistic.DefaultLedger = statistic.NewLedger(func() time.Time { return *now })
++	return statistic.DefaultLedger
++}
++
++func minuteRequest(path string) *http.Request {
++	r := httptest.NewRequest("GET", path, nil)
++	r.Header.Set("Authorization", "Bearer test")
++	return r
++}
++
++func readMinutePage(t *testing.T, h http.Handler, query string) statistic.Page {
++	t.Helper()
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, minuteRequest(minutePath+query))
++	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Body.Len() > 4<<20 {
++		t.Fatalf("minute response: status=%d headers=%v bytes=%d", w.Code, w.Header(), w.Body.Len())
++	}
++	var p statistic.Page
++	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
++		t.Fatal(err)
++	}
++	if p.Version != 1 || p.Process == "" || p.Minutes == nil || len(p.Minutes) > 2 {
++		t.Fatal("invalid minute page")
++	}
++	return p
++}
++
++// Stop the original /traffic stream after its first sample.
++type firstTrafficSample struct{ *httptest.ResponseRecorder }
++
++func (w firstTrafficSample) Write(b []byte) (int, error) {
++	n, _ := w.ResponseRecorder.Write(b)
++	return n, io.ErrClosedPipe
++}
++
++func TestMinuteRoute(t *testing.T) {
++	now := time.Unix(0, 0)
++	testMinuteLedger(t, &now)
++	h := router(false, "test", "", Cors{})
++	p := readMinutePage(t, h, "")
++	if p.Earliest != 0 || p.Latest != 0 || p.Gap != "" || p.More || len(p.Minutes) != 0 {
++		t.Fatalf("empty history: %+v", p)
++	}
++	if restart := readMinutePage(t, h, "?process=previous&after=42"); restart.Gap != "restart" || restart.Process != p.Process {
++		t.Fatalf("wrong process: %+v", restart)
++	}
++	for _, tc := range []struct {
++		method, query, auth, upgrade string
++		status                       int
++	}{
++		{"GET", "", "", "", 401},
++		{"GET", "", "Bearer wrong", "", 401},
++		{"POST", "", "Bearer test", "", 405},
++		{"HEAD", "", "Bearer test", "", 405},
++		{"GET", "?token=test", "", "websocket", 400},
++		{"GET", "?token=test", "Bearer test", "", 400},
++		{"GET", "", "Bearer test", "websocket", 400},
++		{"GET", "", "Bearer test", "h2c", 400},
++		{"GET", "?process=" + p.Process + "&after=1", "Bearer test", "", 400},
++		{"GET", "?process=x", "Bearer test", "", 400},
++		{"GET", "?after=0", "Bearer test", "", 400},
++		{"GET", "?process=&after=0", "Bearer test", "", 400},
++		{"GET", "?process=x&after=-1", "Bearer test", "", 400},
++		{"GET", "?process=x&after=18446744073709551616", "Bearer test", "", 400},
++		{"GET", "?process=x&after=0&after=1", "Bearer test", "", 400},
++		{"GET", "?process=x&process=y&after=0", "Bearer test", "", 400},
++		{"GET", "?process=x&after=0&token=test", "Bearer test", "", 400},
++		{"GET", "?process=x&after=0&bad=%zz", "Bearer test", "", 400},
++	} {
++		r := httptest.NewRequest(tc.method, minutePath+tc.query, nil)
++		r.Header.Set("Authorization", tc.auth)
++		if tc.upgrade != "" {
++			r.Header.Set("Upgrade", tc.upgrade)
++		}
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		if w.Code != tc.status || strings.Contains(w.Body.String(), p.Process) {
++			t.Errorf("%+v: got %d", tc, w.Code)
++		}
++	}
++
++	checkOriginalRoutes(t, h)
++	w := httptest.NewRecorder()
++	router(false, "", "", Cors{}).ServeHTTP(w, minuteRequest(minutePath))
++	if w.Code != 404 {
++		t.Errorf("no secret: got %d, want 404", w.Code)
++	}
++	statistic.DefaultLedger = nil
++	w = httptest.NewRecorder()
++	router(false, "test", "", Cors{}).ServeHTTP(w, minuteRequest(minutePath))
++	if w.Code != 404 {
++		t.Errorf("disabled: got %d, want 404", w.Code)
++	}
++}
++
++func checkOriginalRoutes(t *testing.T, h http.Handler) {
++	t.Helper()
++	traffic := firstTrafficSample{httptest.NewRecorder()}
++	h.ServeHTTP(traffic, minuteRequest("/traffic"))
++	connections := httptest.NewRecorder()
++	h.ServeHTTP(connections, minuteRequest("/connections"))
++	for field, w := range map[string]*httptest.ResponseRecorder{"upTotal": traffic.ResponseRecorder, "connections": connections} {
++		var fields map[string]json.RawMessage
++		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &fields) != nil || fields[field] == nil {
++			t.Errorf("missing %s: %d %s", field, w.Code, w.Body)
++		}
++	}
++}
++
++type slowMinuteWriter struct {
++	*httptest.ResponseRecorder
++	started, resume chan struct{}
++}
++
++func (w slowMinuteWriter) Write(b []byte) (int, error) {
++	close(w.started)
++	<-w.resume
++	return w.ResponseRecorder.Write(b)
++}
++
++func TestMinutePaging(t *testing.T) {
++	now := time.Unix(0, 0)
++	l := testMinuteLedger(t, &now)
++	h := router(false, "test", "", Cors{})
++	labels := `{"origin":1,"marker":"` + strings.Repeat("&", 980) + `"}`
++	for i := int64(1); i <= 3; i++ {
++		for k := uint64(1); k <= 1024; k++ {
++			l.Add(labels, k, i, 2*i)
++		}
++		now = now.Add(time.Minute)
++	}
++	first := readMinutePage(t, h, "")
++	if first.Earliest != 1 || first.Latest != 3 || !first.More || len(first.Minutes) != 2 {
++		t.Fatal("expected first two of three minutes")
++	}
++	cursor := "?process=" + first.Process + "&after=2"
++	last := readMinutePage(t, h, cursor)
++	if last.More || last.Gap != "" || len(last.Minutes) != 1 {
++		t.Fatal("expected last minute")
++	}
++	for i, m := range append(first.Minutes, last.Minutes...) {
++		if m.Seq != uint64(i+1) || m.CoveredMs != 60000 || m.Upload != int64(i+1)*1024 || m.Download != 2*m.Upload ||
++			len(m.Rows) != 1024 || m.Rows[0].Observed != 1 || string(m.Rows[0].Labels) != labels {
++			t.Fatalf("incomplete minute %d", i+1)
++		}
++	}
++	replay := readMinutePage(t, h, cursor)
++	if !reflect.DeepEqual(replay, last) {
++		t.Fatal("replay changed sealed data")
++	}
++
++	w := slowMinuteWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		h.ServeHTTP(w, minuteRequest(minutePath+cursor))
++	}()
++	defer func() {
++		close(w.resume)
++		<-done
++	}()
++	select {
++	case <-w.started:
++	case <-time.After(5 * time.Second):
++		t.Fatal("response did not start")
++	}
++	added := make(chan struct{})
++	go func() {
++		l.Add(labels, 1, 10, 20)
++		close(added)
++	}()
++	select {
++	case <-added:
++	case <-time.After(5 * time.Second):
++		t.Fatal("slow reader blocked accounting")
++	}
++	busy := httptest.NewRecorder()
++	router(false, "test", "", Cors{}).ServeHTTP(busy, minuteRequest(minutePath))
++	if busy.Code != 503 {
++		t.Fatalf("concurrent read: got %d, want 503", busy.Code)
++	}
++}
++
++func TestMinutePageLimit(t *testing.T) {
++	p := statistic.Page{Version: 1, Latest: 2, Gap: "clock", Minutes: []statistic.Minute{{Seq: 1}, {Seq: 2, Gap: "clock"}}}
++	full, err := encodeMinutePage(p, 4<<20)
++	if err != nil {
++		t.Fatal(err)
++	}
++	body, err := encodeMinutePage(p, len(full)-1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var got statistic.Page
++	if json.Unmarshal(body, &got) != nil || !got.More || got.Gap != "" || got.Latest != 2 || len(got.Minutes) != 1 || got.Minutes[0].Seq != 1 {
++		t.Fatalf("expected one complete minute without the second's clock gap, got %s", body)
++	}
++	if _, err := encodeMinutePage(p, len(body)-1); err == nil {
++		t.Fatal("expected failure rather than a truncated minute")
++	}
++}
+diff --git a/hub/route/server.go b/hub/route/server.go
+index 4e0d0c9..7c6916e 100644
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -117,6 +117,9 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+ 	r.Group(func(r chi.Router) {
+ 		if secret != "" {
+ 			r.Use(authentication(secret))
++			if statistic.DefaultLedger != nil {
++				r.Get("/traffic/minutes", trafficMinutes)
++			}
+ 		}
+ 		r.Get("/", hello)
+ 		r.Get("/logs", getLogs)
