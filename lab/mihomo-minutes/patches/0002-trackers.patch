@@ -1,0 +1,696 @@
+From 8528f93b8affb38ad3729342dab752731a1a976a Mon Sep 17 00:00:00 2001
+From: Minute Stats Lab <minute-stats@example.invalid>
+Date: Sun, 27 Dec 2026 18:00:07 +0800
+Subject: [PATCH] feat: account at Mihomo tracker byte updates
+
+---
+ tunnel/statistic/minute_labels.go       | 207 +++++++++++++++++++
+ tunnel/statistic/minute_tracker_test.go | 257 ++++++++++++++++++++++++
+ tunnel/statistic/tracker.go             |  82 ++++++--
+ 3 files changed, 528 insertions(+), 18 deletions(-)
+ create mode 100644 tunnel/statistic/minute_labels.go
+ create mode 100644 tunnel/statistic/minute_tracker_test.go
+
+diff --git a/tunnel/statistic/minute_labels.go b/tunnel/statistic/minute_labels.go
+new file mode 100644
+index 0000000..7007901
+--- /dev/null
++++ b/tunnel/statistic/minute_labels.go
+@@ -0,0 +1,207 @@
++package statistic
++
++import (
++	"container/list"
++	"encoding/json"
++	"net/netip"
++	"regexp"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"unicode"
++	"unicode/utf8"
++)
++
++func trackerDimensions(info *TrackerInfo) (minuteDimensions, bool) {
++	d := minuteDimensions{Host: minuteHostname(info.Metadata.Host), Chain: []string{}}
++	if ip := info.Metadata.SrcIP; ip.IsValid() && ip.Zone() == "" {
++		d.SourceIP = ip.Unmap().String()
++	}
++	d.Rule, d.RulePayload = minuteRuleLabel(info.Rule, info.RulePayload)
++	if len(info.Chain) > 0 && info.Chain[0] == "DIRECT" {
++		d.TerminalType = "Direct"
++	}
++	// An unsafe policy name invalidates the chain, not an explicit DIRECT.
++	if len(info.Chain) > 32 {
++		return d, d.TerminalType == "Direct"
++	}
++	for _, name := range info.Chain {
++		if !minuteChainName(name) {
++			return d, d.TerminalType == "Direct"
++		}
++	}
++	if len(info.Chain) != 0 {
++		d.Chain = info.Chain
++	}
++	return d, true
++}
++
++func minuteChainName(name string) bool {
++	if len(name) == 0 || len(name) > 255 || strings.TrimSpace(name) != name || strings.ContainsAny(name, `/\?#@`) {
++		return false
++	}
++	for _, r := range name {
++		if !unicode.IsPrint(r) || r == utf8.RuneError {
++			return false
++		}
++	}
++	return true
++}
++
++func minuteHostname(raw string) string {
++	host := strings.TrimSuffix(raw, ".")
++	if len(host) == 0 || len(host) > 253 {
++		return ""
++	}
++	if _, err := netip.ParseAddr(host); err == nil {
++		return ""
++	}
++	for _, part := range strings.Split(host, ".") {
++		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
++			return ""
++		}
++		for _, r := range part {
++			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
++				return ""
++			}
++		}
++	}
++	return strings.ToLower(host)
++}
++
++var (
++	minuteRuleType    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,47}$`)
++	minuteRuleSetName = regexp.MustCompile(`^[\pL\pN_.-]+$`)
++	minuteRuleAliases = map[string]string{
++		"DOMAINSUFFIX": "DOMAIN-SUFFIX", "DOMAINKEYWORD": "DOMAIN-KEYWORD", "DOMAINREGEX": "DOMAIN-REGEX",
++		"IPCIDR": "IP-CIDR", "IPCIDR6": "IP-CIDR6", "SRCIPCIDR": "SRC-IP-CIDR", "IPASN": "IP-ASN",
++		"RULESET": "RULE-SET", "PROCESSNAME": "PROCESS-NAME", "PROCESSPATH": "PROCESS-PATH",
++		"DSTPORT": "DST-PORT", "SRCPORT": "SRC-PORT",
++	}
++)
++
++func minuteRuleLabel(rule, payload string) (string, string) {
++	if !minuteRuleType.MatchString(rule) {
++		return "", ""
++	}
++	rule = strings.ToUpper(rule)
++	if canonical, ok := minuteRuleAliases[rule]; ok {
++		rule = canonical
++	}
++	switch rule {
++	case "DOMAIN", "DOMAIN-SUFFIX":
++		return rule, minuteHostname(payload)
++	case "RULE-SET":
++		if len(payload) <= 255 && minuteRuleSetName.MatchString(payload) {
++			return rule, payload
++		}
++	case "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR":
++		if len(payload) <= 255 {
++			if p, err := netip.ParsePrefix(payload); err == nil {
++				return rule, p.Masked().String()
++			}
++		}
++	}
++	return rule, ""
++}
++
++// No entries are allocated until enabled. Up to 4096 distinct keys (less
++// than 4 MiB of label bytes) are shared across active and idle trackers.
++var trackerLabels = &minuteLabelPool{limit: 4096}
++
++// Ledger.Add recognizes an oversized key as overflow without storing it.
++var minuteOverflowLabel = strings.Repeat(" ", minuteLabelBytes+1)
++
++type minuteLabelPool struct {
++	sync.Mutex
++	limit int
++	byKey map[string]*minuteSlot
++	idle  list.List
++}
++
++type minuteSlot struct {
++	value atomic.Pointer[minuteLabelValue]
++	refs  int
++	idle  *list.Element
++}
++
++type minuteLabelValue struct {
++	generation uint64
++	key        string
++}
++
++type minuteHandle struct {
++	slot       *minuteSlot
++	generation uint64
++	released   atomic.Bool
++}
++
++func (h *minuteHandle) bind(d minuteDimensions) {
++	encoded, err := json.Marshal(d)
++	if err != nil {
++		return // zero handle = unsafe
++	}
++	h.generation = 1 // nonzero with no slot = overflow
++	if len(encoded) > minuteLabelBytes {
++		return
++	}
++	key := string(encoded)
++	pool := trackerLabels
++	pool.Lock()
++	defer pool.Unlock()
++	if pool.byKey == nil {
++		pool.byKey = make(map[string]*minuteSlot)
++	}
++	s := pool.byKey[key]
++	if s != nil {
++		h.generation = s.value.Load().generation
++	} else {
++		if len(pool.byKey) < pool.limit {
++			s = new(minuteSlot)
++		} else {
++			oldest := pool.idle.Front()
++			if oldest == nil {
++				return // all slots pinned
++			}
++			s = oldest.Value.(*minuteSlot)
++			old := s.value.Load()
++			delete(pool.byKey, old.key)
++			h.generation = old.generation + 1
++		}
++		s.value.Store(&minuteLabelValue{h.generation, key})
++		pool.byKey[key] = s
++	}
++	if s.idle != nil {
++		pool.idle.Remove(s.idle)
++		s.idle = nil
++	}
++	s.refs++
++	h.slot = s
++}
++
++func (h *minuteHandle) release() {
++	s := h.slot
++	if s == nil || h.released.Swap(true) {
++		return
++	}
++	pool := trackerLabels
++	pool.Lock()
++	defer pool.Unlock()
++	s.refs--
++	if s.refs == 0 {
++		s.idle = pool.idle.PushBack(s)
++	}
++}
++
++// Late callbacks may outlive Close. Read generation and key together: an
++// evicted handle must never charge bytes to the slot's new occupant.
++func (h *minuteHandle) key() string {
++	if h.slot != nil {
++		if v := h.slot.value.Load(); v.generation == h.generation {
++			return v.key
++		}
++	} else if h.generation == 0 {
++		return ""
++	}
++	return minuteOverflowLabel
++}
+diff --git a/tunnel/statistic/minute_tracker_test.go b/tunnel/statistic/minute_tracker_test.go
+new file mode 100644
+index 0000000..bd38553
+--- /dev/null
++++ b/tunnel/statistic/minute_tracker_test.go
+@@ -0,0 +1,257 @@
++package statistic
++
++import (
++	"encoding/json"
++	"io"
++	"net"
++	"net/netip"
++	"reflect"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/common/buf"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++type minuteTCP struct {
++	C.Conn
++	chain C.Chain
++}
++
++func (c *minuteTCP) Chains() C.Chain         { return c.chain }
++func (*minuteTCP) ProviderChains() C.Chain   { return nil }
++func (*minuteTCP) RemoteDestination() string { return "" }
++func (*minuteTCP) Close() error              { return nil }
++func (*minuteTCP) Read([]byte) (int, error)  { return 5, io.EOF }
++func (*minuteTCP) Write([]byte) (int, error) { return 7, io.ErrShortWrite }
++func (*minuteTCP) ReadBuffer(b *buf.Buffer) error {
++	_, _ = b.Write(make([]byte, 11))
++	return io.EOF
++}
++func (*minuteTCP) WriteBuffer(b *buf.Buffer) error {
++	b.Reset()
++	return io.ErrShortWrite
++}
++
++type minuteUDP struct{ C.PacketConn }
++
++func (*minuteUDP) Chains() C.Chain                        { return C.Chain{"DIRECT", "UDP"} }
++func (*minuteUDP) ProviderChains() C.Chain                { return nil }
++func (*minuteUDP) RemoteDestination() string              { return "" }
++func (*minuteUDP) Close() error                           { return nil }
++func (*minuteUDP) ReadFrom([]byte) (int, net.Addr, error) { return 23, nil, io.EOF }
++func (*minuteUDP) WaitReadFrom() ([]byte, func(), net.Addr, error) {
++	return make([]byte, 29), nil, nil, io.EOF
++}
++func (*minuteUDP) WriteTo([]byte, net.Addr) (int, error) { return 31, io.ErrShortWrite }
++
++type minuteRule struct {
++	C.Rule
++	kind    C.RuleType
++	payload string
++}
++
++func (r minuteRule) RuleType() C.RuleType { return r.kind }
++func (r minuteRule) Payload() string      { return r.payload }
++
++func minuteTrackerClock(t *testing.T) func() Minute {
++	t.Helper()
++	previous := DefaultLedger
++	t.Cleanup(func() { DefaultLedger = previous })
++	now := time.Unix(0, 0)
++	DefaultLedger = NewLedger(func() time.Time { return now })
++	return func() Minute {
++		t.Helper()
++		now = now.Add(time.Minute)
++		return minutePage(t, DefaultLedger, "", 0).Minutes[0]
++	}
++}
++
++func TestMinuteTrackerParity(t *testing.T) {
++	for _, push := range []bool{true, false} {
++		t.Run(map[bool]string{true: "global", false: "internal"}[push], func(t *testing.T) {
++			seal := minuteTrackerClock(t)
++			m := new(Manager)
++			m.PushUploaded(17)
++			m.PushDownloaded(9)
++			startUp, startDown := m.Total()
++			meta := &C.Metadata{Host: "TCP.test.", SrcIP: netip.MustParseAddr("::ffff:192.0.2.3")}
++			conn := &minuteTCP{chain: C.Chain{"DIRECT", "TCP"}}
++			rule := minuteRule{kind: C.DomainSuffix, payload: "EXAMPLE.test."}
++			tcp := NewTCPTracker(conn, m, meta, rule, 3, 2, push)
++			meta.Host, conn.chain[1] = "changed.test", "changed"
++			udp := NewUDPTracker(&minuteUDP{}, m, &C.Metadata{Host: "udp.test"}, rule, 37, 41, push)
++			b := make([]byte, 64)
++			if n, err := tcp.Read(b); n != 5 || err != io.EOF {
++				t.Fatal(n, err)
++			}
++			if n, err := tcp.Write(b); n != 7 || err != io.ErrShortWrite {
++				t.Fatal(n, err)
++			}
++			if err := tcp.ReadBuffer(buf.With(b)); err != io.EOF {
++				t.Fatal(err)
++			}
++			if err := tcp.WriteBuffer(buf.As(b[:13])); err != io.ErrShortWrite {
++				t.Fatal(err)
++			}
++			r, read := tcp.UnwrapReader()
++			w, write := tcp.UnwrapWriter()
++			if r != conn || w != conn || len(read) != 1 || len(write) != 1 {
++				t.Fatal("unwrap changed")
++			}
++			read[0](17)
++			write[0](19)
++			if n, _, err := udp.ReadFrom(b); n != 23 || err != io.EOF {
++				t.Fatal(n, err)
++			}
++			if data, _, _, err := udp.WaitReadFrom(); len(data) != 29 || err != io.EOF {
++				t.Fatal(len(data), err)
++			}
++			if n, err := udp.WriteTo(b, nil); n != 31 || err != io.ErrShortWrite {
++				t.Fatal(n, err)
++			}
++
++			var wg sync.WaitGroup
++			for _, f := range []func(){
++				func() { read[0](43) }, func() { write[0](47) },
++				func() { _, _, _ = udp.ReadFrom(b) }, func() { _, _ = udp.WriteTo(b, nil) },
++				func() { _ = tcp.Close(); _ = udp.Close() }, func() { _ = tcp.Close(); _ = udp.Close() },
++			} {
++				wg.Add(1)
++				go func(f func()) { defer wg.Done(); f() }(f)
++			}
++			wg.Wait()
++			wantTCP := minuteBytes{3 + 7 + 13 + 19 + 47, 2 + 5 + 11 + 17 + 43}
++			wantUDP := minuteBytes{37 + 31 + 31, 41 + 23 + 29 + 23}
++			for tracker, want := range map[Tracker]minuteBytes{tcp: wantTCP, udp: wantUDP} {
++				info := tracker.Info()
++				if info.UploadTotal.Load() != want.up || info.DownloadTotal.Load() != want.down || m.Get(tracker.ID()) != nil || info.Rule != "DomainSuffix" || info.RulePayload != rule.payload {
++					t.Fatalf("upstream tracker changed: %+v", info)
++				}
++			}
++			minute := seal()
++			want := map[string]minuteBytes{}
++			if push {
++				want = map[string]minuteBytes{"tcp.test": wantTCP, "udp.test": wantUDP}
++			}
++			var rows minuteBytes
++			for _, row := range minute.Rows {
++				var labels struct {
++					Host, SourceIP, Rule, RulePayload string
++					Chain                             []string
++				}
++				if row.Reason != "" || json.Unmarshal(row.Labels, &labels) != nil || labels.Rule != "DOMAIN-SUFFIX" || labels.RulePayload != "example.test" || want[labels.Host] != (minuteBytes{row.Upload, row.Download}) {
++					t.Fatalf("unexpected row: %+v labels=%s", row, row.Labels)
++				}
++				if labels.Host == "tcp.test" && labels.SourceIP != "192.0.2.3" || !reflect.DeepEqual(labels.Chain, []string{"DIRECT", strings.ToUpper(strings.TrimSuffix(labels.Host, ".test"))}) {
++					t.Fatalf("labels: %s", row.Labels)
++				}
++				delete(want, labels.Host)
++				rows.add(row.Upload, row.Download)
++			}
++			up, down := m.Total()
++			if len(want) != 0 || rows != (minuteBytes{minute.Upload, minute.Download}) || rows != (minuteBytes{up - startUp, down - startDown}) {
++				t.Fatalf("missing=%v rows=%v minute=%d/%d manager delta=%d/%d", want, rows, minute.Upload, minute.Download, up-startUp, down-startDown)
++			}
++		})
++	}
++}
++
++func TestMinuteLabels(t *testing.T) {
++	for _, tc := range []struct {
++		name, host                    string
++		kind                          C.RuleType
++		payload                       string
++		chain                         C.Chain
++		wantRule, wantPayload, reason string
++	}{
++		{"url", "https://a.test/private", C.RuleSet, "https://a.test?secret", C.Chain{"DIRECT", "user@site"}, "RULE-SET", "", ""},
++		{"path", "a.test/private", C.ProcessPath, "/private", C.Chain{"DIRECT", "bad\nname"}, "PROCESS-PATH", "", ""},
++		{"domain", "bad..test", C.Domain, "-bad.test", C.Chain{"DIRECT", "策略/分组"}, "DOMAIN", "", ""},
++		{"prefix", "192.0.2.1", C.IPCIDR, "192.0.2.8/24", C.Chain{"DIRECT", "?token"}, "IP-CIDR", "192.0.2.0/24", ""},
++		{"rule-set", strings.Repeat("x", 64), C.RuleSet, "视频_A-1", C.Chain{"DIRECT", "#secret"}, "RULE-SET", "视频_A-1", ""},
++		{"long-chain", "", C.MATCH, "", strings.Fields("DIRECT" + strings.Repeat(" group", 32)), "MATCH", "", ""},
++		{"sensitive", "", C.MATCH, "", C.Chain{"user@site", "DIRECT"}, "", "", "unsafe"},
++		{"oversized", "", C.MATCH, "", C.Chain{strings.Repeat("x", 255), strings.Repeat("y", 255), strings.Repeat("z", 255), strings.Repeat("a", 255)}, "", "", "overflow"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			seal := minuteTrackerClock(t)
++			meta := &C.Metadata{Host: tc.host, SrcIP: netip.MustParseAddr("fe80::1%private")}
++			conn := NewTCPTracker(&minuteTCP{chain: tc.chain}, new(Manager), meta, minuteRule{kind: tc.kind, payload: tc.payload}, 1, 2, true)
++			_ = conn.Close()
++			m := seal()
++			if len(m.Rows) != 1 || m.Rows[0].Reason != tc.reason || m.Upload != 1 || m.Download != 2 {
++				t.Fatalf("minute: %+v", m)
++			}
++			var got map[string]any
++			want := map[string]any{}
++			if tc.reason == "" {
++				want = map[string]any{"sourceIP": "", "host": "", "chain": []any{}, "terminalType": "Direct", "origin": float64(0), "marker": "", "rule": tc.wantRule, "rulePayload": tc.wantPayload}
++			}
++			if err := json.Unmarshal(m.Rows[0].Labels, &got); err != nil || !reflect.DeepEqual(got, want) {
++				t.Fatalf("labels: %s", m.Rows[0].Labels)
++			}
++		})
++	}
++}
++
++func TestMinuteTrackerReuse(t *testing.T) {
++	seal := minuteTrackerClock(t)
++	previous := trackerLabels
++	trackerLabels = &minuteLabelPool{limit: 1}
++	t.Cleanup(func() { trackerLabels = previous })
++	m := new(Manager)
++	open := func(host string) *tcpTracker {
++		return NewTCPTracker(&minuteTCP{chain: C.Chain{"DIRECT"}}, m, &C.Metadata{Host: host}, nil, 0, 0, true)
++	}
++	first, same := open("first.test"), open("first.test")
++	_, late := first.UnwrapWriter()
++	_ = first.Close()
++	_ = first.Close()
++	late[0](3)
++	full := open("full.test") // same still pins the only slot
++	_, _ = full.Read(make([]byte, 5))
++	_ = full.Close()
++	_, _ = same.Write(make([]byte, 7))
++	_ = same.Close()
++	late[0](11) // idle but not evicted
++	next := open("next.test")
++	late[0](13) // evicted: never charge the new occupant
++	_, _ = next.Read(make([]byte, 5))
++	_ = next.Close()
++	minute := seal()
++	want := map[string]minuteBytes{"first.test": {21, 0}, "next.test": {0, 5}, "overflow": {13, 5}}
++	for _, row := range minute.Rows {
++		var labels struct{ Host string }
++		if err := json.Unmarshal(row.Labels, &labels); err != nil {
++			t.Fatal(err)
++		}
++		key := labels.Host + row.Reason
++		if want[key] != (minuteBytes{row.Upload, row.Download}) {
++			t.Fatalf("unexpected row %s: %+v", key, row)
++		}
++		delete(want, key)
++	}
++	up, down := m.Total()
++	if len(want) != 0 || up != minute.Upload || down != minute.Download || up != 34 || down != 10 {
++		t.Fatalf("missing=%v manager=%d/%d minute=%+v", want, up, down, minute)
++	}
++}
++
++func TestMinuteTrackerDisabled(t *testing.T) {
++	previous, pool := DefaultLedger, trackerLabels
++	DefaultLedger, trackerLabels = nil, &minuteLabelPool{limit: 1}
++	t.Cleanup(func() { DefaultLedger, trackerLabels = previous, pool })
++	m := new(Manager)
++	tcp := NewTCPTracker(&minuteTCP{chain: C.Chain{"DIRECT"}}, m, &C.Metadata{}, nil, 3, 0, true)
++	udp := NewUDPTracker(&minuteUDP{}, m, &C.Metadata{}, nil, 0, 7, true)
++	_, _ = tcp.Read(make([]byte, 5))
++	_, _ = udp.WriteTo(make([]byte, 31), nil)
++	_ = tcp.Close()
++	_ = udp.Close()
++	if up, down := m.Total(); up != 34 || down != 12 || trackerLabels.byKey != nil {
++		t.Fatalf("disabled: got %d/%d, allocated pool=%t", up, down, trackerLabels.byKey != nil)
++	}
++}
+diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
+index 2fbb1cf..5c45702 100644
+--- a/tunnel/statistic/tracker.go
++++ b/tunnel/statistic/tracker.go
+@@ -33,12 +33,40 @@ type TrackerInfo struct {
+ 	RulePayload   string       `json:"rulePayload"`
+ }
+ 
++// Apply sub-hub's internal/stats/labels.go policy before building a key. Do
++// not marshal TrackerInfo: it includes connection IDs and private metadata.
++type minuteDimensions struct {
++	Origin       uint64   `json:"origin"`
++	Marker       string   `json:"marker"`
++	SourceIP     string   `json:"sourceIP"`
++	Host         string   `json:"host"`
++	Rule         string   `json:"rule"`
++	RulePayload  string   `json:"rulePayload"`
++	Chain        []string `json:"chain"`
++	TerminalType string   `json:"terminalType"`
++}
++
++func (h *minuteHandle) init(info *TrackerInfo) {
++	if DefaultLedger != nil {
++		if d, safe := trackerDimensions(info); safe {
++			h.bind(d)
++		}
++	}
++}
++
++func (h *minuteHandle) add(up, down int64) {
++	if DefaultLedger != nil {
++		DefaultLedger.Add(h.key(), 0, up, down)
++	}
++}
++
+ type tcpTracker struct {
+ 	C.Conn `json:"-"`
+ 	*TrackerInfo
+ 	manager *Manager
+ 
+ 	pushToManager bool `json:"-"`
++	minute        minuteHandle
+ }
+ 
+ func (tt *tcpTracker) ID() string {
+@@ -54,6 +82,7 @@ func (tt *tcpTracker) Read(b []byte) (int, error) {
+ 	download := int64(n)
+ 	if tt.pushToManager {
+ 		tt.manager.PushDownloaded(download)
++		tt.minute.add(0, download)
+ 	}
+ 	tt.DownloadTotal.Add(download)
+ 	return n, err
+@@ -64,6 +93,7 @@ func (tt *tcpTracker) ReadBuffer(buffer *buf.Buffer) (err error) {
+ 	download := int64(buffer.Len())
+ 	if tt.pushToManager {
+ 		tt.manager.PushDownloaded(download)
++		tt.minute.add(0, download)
+ 	}
+ 	tt.DownloadTotal.Add(download)
+ 	return
+@@ -73,6 +103,7 @@ func (tt *tcpTracker) UnwrapReader() (io.Reader, []N.CountFunc) {
+ 	return tt.Conn, []N.CountFunc{func(download int64) {
+ 		if tt.pushToManager {
+ 			tt.manager.PushDownloaded(download)
++			tt.minute.add(0, download)
+ 		}
+ 		tt.DownloadTotal.Add(download)
+ 	}}
+@@ -83,6 +114,7 @@ func (tt *tcpTracker) Write(b []byte) (int, error) {
+ 	upload := int64(n)
+ 	if tt.pushToManager {
+ 		tt.manager.PushUploaded(upload)
++		tt.minute.add(upload, 0)
+ 	}
+ 	tt.UploadTotal.Add(upload)
+ 	return n, err
+@@ -93,6 +125,7 @@ func (tt *tcpTracker) WriteBuffer(buffer *buf.Buffer) (err error) {
+ 	err = tt.Conn.WriteBuffer(buffer)
+ 	if tt.pushToManager {
+ 		tt.manager.PushUploaded(upload)
++		tt.minute.add(upload, 0)
+ 	}
+ 	tt.UploadTotal.Add(upload)
+ 	return
+@@ -102,6 +135,7 @@ func (tt *tcpTracker) UnwrapWriter() (io.Writer, []N.CountFunc) {
+ 	return tt.Conn, []N.CountFunc{func(upload int64) {
+ 		if tt.pushToManager {
+ 			tt.manager.PushUploaded(upload)
++			tt.minute.add(upload, 0)
+ 		}
+ 		tt.UploadTotal.Add(upload)
+ 	}}
+@@ -109,6 +143,7 @@ func (tt *tcpTracker) UnwrapWriter() (io.Writer, []N.CountFunc) {
+ 
+ func (tt *tcpTracker) Close() error {
+ 	tt.manager.Leave(tt)
++	defer tt.minute.release()
+ 	return tt.Conn.Close()
+ }
+ 
+@@ -135,20 +170,23 @@ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.R
+ 		pushToManager: pushToManager,
+ 	}
+ 
+-	if pushToManager {
+-		if uploadTotal > 0 {
+-			manager.PushUploaded(uploadTotal)
+-		}
+-		if downloadTotal > 0 {
+-			manager.PushDownloaded(downloadTotal)
+-		}
+-	}
+-
+ 	if rule != nil {
+ 		t.TrackerInfo.Rule = rule.RuleType().String()
+ 		t.TrackerInfo.RulePayload = rule.Payload()
+ 	}
+ 
++	if pushToManager {
++		t.minute.init(t.TrackerInfo)
++		if uploadTotal > 0 {
++			manager.PushUploaded(uploadTotal)
++			t.minute.add(uploadTotal, 0)
++		}
++		if downloadTotal > 0 {
++			manager.PushDownloaded(downloadTotal)
++			t.minute.add(0, downloadTotal)
++		}
++	}
++
+ 	manager.Join(t)
+ 	return t
+ }
+@@ -159,6 +197,7 @@ type udpTracker struct {
+ 	manager *Manager
+ 
+ 	pushToManager bool `json:"-"`
++	minute        minuteHandle
+ }
+ 
+ func (ut *udpTracker) ID() string {
+@@ -174,6 +213,7 @@ func (ut *udpTracker) ReadFrom(b []byte) (int, net.Addr, error) {
+ 	download := int64(n)
+ 	if ut.pushToManager {
+ 		ut.manager.PushDownloaded(download)
++		ut.minute.add(0, download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
+ 	return n, addr, err
+@@ -184,6 +224,7 @@ func (ut *udpTracker) WaitReadFrom() (data []byte, put func(), addr net.Addr, er
+ 	download := int64(len(data))
+ 	if ut.pushToManager {
+ 		ut.manager.PushDownloaded(download)
++		ut.minute.add(0, download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
+ 	return
+@@ -194,6 +235,7 @@ func (ut *udpTracker) WriteTo(b []byte, addr net.Addr) (int, error) {
+ 	upload := int64(n)
+ 	if ut.pushToManager {
+ 		ut.manager.PushUploaded(upload)
++		ut.minute.add(upload, 0)
+ 	}
+ 	ut.UploadTotal.Add(upload)
+ 	return n, err
+@@ -201,6 +243,7 @@ func (ut *udpTracker) WriteTo(b []byte, addr net.Addr) (int, error) {
+ 
+ func (ut *udpTracker) Close() error {
+ 	ut.manager.Leave(ut)
++	defer ut.minute.release()
+ 	return ut.PacketConn.Close()
+ }
+ 
+@@ -227,20 +270,23 @@ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, ru
+ 		pushToManager: pushToManager,
+ 	}
+ 
+-	if pushToManager {
+-		if uploadTotal > 0 {
+-			manager.PushUploaded(uploadTotal)
+-		}
+-		if downloadTotal > 0 {
+-			manager.PushDownloaded(downloadTotal)
+-		}
+-	}
+-
+ 	if rule != nil {
+ 		ut.TrackerInfo.Rule = rule.RuleType().String()
+ 		ut.TrackerInfo.RulePayload = rule.Payload()
+ 	}
+ 
++	if pushToManager {
++		ut.minute.init(ut.TrackerInfo)
++		if uploadTotal > 0 {
++			manager.PushUploaded(uploadTotal)
++			ut.minute.add(uploadTotal, 0)
++		}
++		if downloadTotal > 0 {
++			manager.PushDownloaded(downloadTotal)
++			ut.minute.add(0, downloadTotal)
++		}
++	}
++
+ 	manager.Join(ut)
+ 	return ut
+ }
