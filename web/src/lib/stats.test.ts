@@ -147,6 +147,18 @@ it('labels offline identity as a past check, not the current subscription', () =
   expect(html).not.toContain('运行中订阅')
 })
 
+it('distinguishes oversized identity responses from an unmarked subscription while collecting', () => {
+  const instance: Instance = {
+    ...offline, status: 'collecting',
+    identity: { ...offline.identity, state: 'unknown', config: '', device: '', responseTooLarge: true },
+  }
+  const render = () => renderToStaticMarkup(createElement(CollectorStatus, { instance }))
+  expect(render()).toContain('采集中')
+  expect(render()).toContain('订阅识别响应超过 32 MiB 上限')
+  delete instance.identity.responseTooLarge
+  expect(render()).not.toContain('32 MiB')
+})
+
 it('renders historical coverage, distinct empty states, sessions and pre-pagination shares', () => {
   const zero = { upload: 0, download: 0 }
   const from = now.toISOString(), to = new Date(+now + 60000).toISOString()

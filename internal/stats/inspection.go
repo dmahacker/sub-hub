@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -23,9 +24,11 @@ type inspections struct {
 }
 
 type inspectionResult struct {
-	observation Observation
-	full        bool
-	rules       RuleView
+	observation      Observation
+	full             bool
+	rules            RuleView
+	recheck          bool
+	responseTooLarge bool
 }
 
 func newInspections(m *Manager, client controller) *inspections {
@@ -79,17 +82,17 @@ func (s *inspections) inspect(ctx context.Context, full bool, cached RuleView) i
 			<-s.manager.inspections
 			return inspectionResult{}
 		}
-		if <-s.reuse {
-			r = cached
-		} else {
-			full = true
-			p, r, err = s.client.Inspect(ctx, true)
-			to = time.Now().UTC()
+		if reuse := <-s.reuse; !reuse {
+			// Settle the short check without proof before dispatching a new
+			// full check. Even if it returns A, we already observed A → B.
+			<-s.manager.inspections
+			return inspectionResult{observation: Observation{To: to}, recheck: true}
 		}
+		r = cached
 	}
 	if err != nil || ctx.Err() != nil || r.Rules == nil {
 		<-s.manager.inspections
-		return inspectionResult{}
+		return inspectionResult{responseTooLarge: errors.Is(err, ErrTooLarge)}
 	}
 	// Lookup has no context parameter. Keep its slot until it really exits,
 	// without retaining the stream/window or blocking collection or shutdown.

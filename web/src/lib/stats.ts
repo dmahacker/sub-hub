@@ -9,7 +9,7 @@ interface Identity { state: keyof typeof identityNames; device: string; config: 
 export interface Instance {
   id: string; name: string; address: string; enabled: boolean; hasSecret: boolean
   status: keyof typeof statusNames; lastSample: string | null; lastCommit: string | null
-  identity: Identity & { generatedAt: string | null; latestAt: string | null; checkedAt: string | null }
+  identity: Identity & { generatedAt: string | null; latestAt: string | null; checkedAt: string | null; responseTooLarge?: boolean }
 }
 export interface Collectors { instances: Instance[]; sizeBytes: number; retentionDays: number }
 

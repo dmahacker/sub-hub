@@ -140,7 +140,8 @@ func (m *Manager) List(ctx context.Context) ([]InstanceStatus, error) {
 			s.LastSample = optionalTime(c.sample)
 			if i := c.identity; i.State != "" {
 				s.Identity = IdentityStatus{State: i.State, Device: i.Device, Config: i.Config,
-					GeneratedAt: optionalTime(i.GeneratedAt), LatestAt: optionalTime(i.LatestAt), CheckedAt: optionalTime(i.CheckedAt)}
+					ResponseTooLarge: c.responseTooLarge,
+					GeneratedAt:      optionalTime(i.GeneratedAt), LatestAt: optionalTime(i.LatestAt), CheckedAt: optionalTime(i.CheckedAt)}
 			}
 			c.mu.Unlock()
 		}

@@ -28,10 +28,11 @@ type collector struct {
 	instance Instance
 	pending  Batch
 
-	mu       sync.Mutex
-	status   string
-	sample   time.Time
-	identity Segment
+	mu               sync.Mutex
+	status           string
+	sample           time.Time
+	identity         Segment
+	responseTooLarge bool
 }
 
 func (c *collector) stop() {
@@ -166,6 +167,9 @@ func (c *collector) stream(parent context.Context, client controller, retry *bac
 			checks.window.Add(counter.Push(frame))
 			c.mu.Lock()
 			c.status, c.sample, c.identity = "collecting", frame.At, checks.window.Current()
+			if c.identity.CheckedAt.IsZero() {
+				c.responseTooLarge = false
+			}
 			c.mu.Unlock()
 			if checks.sequence == 0 {
 				*retry = 0
@@ -179,7 +183,11 @@ func (c *collector) stream(parent context.Context, client controller, retry *bac
 			c.add(checks.finish(result))
 			c.mu.Lock()
 			c.identity = checks.window.Current()
+			c.responseTooLarge = result.responseTooLarge
 			c.mu.Unlock()
+			if result.recheck {
+				checks.start(ctx, &workers)
+			}
 		case <-commit.C:
 			if !c.flush(ctx) {
 				return nil

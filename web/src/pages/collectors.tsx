@@ -65,6 +65,7 @@ export function CollectorStatus({ instance }: { instance: Instance }) {
         <p>{identity.config ? `sub-hub · ${identity.device} · ${identity.config}` : '无法确认订阅来源'}</p>
         {identity.config && <p>此版生成　{time(identity.generatedAt)}<br />最新成品　{time(identity.latestAt)}</p>}
         <p>检查时间　{time(identity.checkedAt)}</p>
+        {identity.responseTooLarge && <Notice kind="warn">订阅识别响应超过 32 MiB 上限。{live && '基础流量仍在采集。'}</Notice>}
       </div>
     </div>
   )

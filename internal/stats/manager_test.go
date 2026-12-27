@@ -202,7 +202,7 @@ func TestManagerBackgroundStream(t *testing.T) {
 
 // The fake controller runs on synctest's clock, including reconnect and expiry.
 type managerController struct {
-	frames                     chan int64
+	frames                     chan Frame
 	inspect                    func(context.Context, bool) (ProxyView, RuleView, error)
 	streamError                error
 	streams, active, maxActive atomic.Int32
@@ -222,11 +222,11 @@ func (c *managerController) Stream(ctx context.Context, accept func(Frame) error
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case n := <-c.frames:
-			if n < 0 {
+		case frame := <-c.frames:
+			if frame.total.Upload < 0 {
 				return ErrOffline
 			}
-			if err := accept(Frame{At: time.Now().UTC(), total: Bytes{Upload: n}}); err != nil {
+			if err := accept(frame); err != nil {
 				return err
 			}
 		}
@@ -241,7 +241,7 @@ func (c *managerController) Inspect(ctx context.Context, full bool) (ProxyView, 
 }
 
 func (c *managerController) send(n int64) {
-	c.frames <- n
+	c.frames <- Frame{At: time.Now().UTC(), total: Bytes{Upload: n}}
 	synctest.Wait()
 }
 
@@ -249,7 +249,7 @@ func newManagerTest(t *testing.T) (*Manager, *managerController) {
 	db := openTestDB(t, t.TempDir())
 	dbMust[Instance](t)(db.CreateInstance(t.Context(), "home", "ws://test.invalid:9090", "", true))
 	m := NewManager(db, nil)
-	c := &managerController{frames: make(chan int64)}
+	c := &managerController{frames: make(chan Frame)}
 	m.controller = func(address, secret string) (controller, error) { return c, nil }
 	return m, c
 }
@@ -674,5 +674,73 @@ func TestManagerRestartAndIdleCoverage(t *testing.T) {
 		dbCheck(t, m.db, 2, "SELECT count(*) FROM coverage")
 		dbCheck(t, m.db, 0, "SELECT count(*) FROM buckets")
 		dbCheck(t, m.db, 2, "SELECT sequence FROM instances")
+	})
+}
+
+func TestManagerShortCheckBreaksEvidence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := newManagerTest(t)
+		a, rules, out := runtimeFixture("a")
+		b, _, _ := runtimeFixture("b")
+		m.lookup = lookupFixture(out)
+		var fulls atomic.Int32
+		c.inspect = func(_ context.Context, full bool) (ProxyView, RuleView, error) {
+			if !full {
+				return b, RuleView{}, nil
+			}
+			fulls.Add(1)
+			return a, rules, nil
+		}
+		managerRun(t, m)
+		c.send(0)
+		key := ConnectionKey{ID: "new", Start: time.Now().UTC().Add(time.Second)}
+		time.Sleep(2 * time.Second)
+		bytes := Bytes{Upload: 7}
+		c.frames <- Frame{At: time.Now().UTC(), total: bytes, connections: map[ConnectionKey]connection{
+			key: {bytes: bytes, labels: chainLabels([]string{"shared", "manual", "视频"})},
+		}}
+		time.Sleep(18 * time.Second)
+		synctest.Wait()
+		if fulls.Load() != 2 || managerStatus(t, m).Identity.Config != "a" {
+			t.Fatal("expected immediate full recheck returning A")
+		}
+		dbCheck(t, m.db, 7, "SELECT sum(upload) FROM buckets")
+		dbCheck(t, m.db, 0, "SELECT count(*) FROM buckets WHERE origin != ''")
+		dbCheck(t, m.db, 2, "SELECT count(*) FROM segments WHERE config = 'a'")
+	})
+}
+
+func TestManagerIdentityResponseTooLarge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := newManagerTest(t)
+		var calls atomic.Int32
+		c.inspect = func(_ context.Context, full bool) (ProxyView, RuleView, error) {
+			if calls.Add(1) == 1 {
+				return ProxyView{}, RuleView{}, errors.Join(ErrTooLarge, errors.New("private body"))
+			}
+			if !full {
+				t.Error("expected a full check after an oversized response")
+			}
+			p, r, _ := runtimeFixture("")
+			return p, r, nil
+		}
+		check := func(wantWarning bool) {
+			t.Helper()
+			s := managerStatus(t, m)
+			data := string(dbMust[[]byte](t)(json.Marshal(s.Identity)))
+			if s.Status != "collecting" || s.Identity.State != "unknown" ||
+				strings.Contains(data, "private") || strings.Contains(data, `"responseTooLarge":true`) != wantWarning {
+				t.Fatalf("status=%s identity=%s, want warning=%t", s.Status, data, wantWarning)
+			}
+		}
+		managerRun(t, m)
+		c.send(10)
+		time.Sleep(2 * time.Second)
+		c.send(17)
+		check(true)
+		time.Sleep(18 * time.Second)
+		synctest.Wait()
+		check(false)
+		dbCheck(t, m.db, 7, "SELECT sum(upload) FROM buckets")
 	})
 }

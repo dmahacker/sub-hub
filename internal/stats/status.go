@@ -16,10 +16,11 @@ type InstanceStatus struct {
 }
 
 type IdentityStatus struct {
-	State       string     `json:"state"`
-	Device      string     `json:"device"`
-	Config      string     `json:"config"`
-	GeneratedAt *time.Time `json:"generatedAt"`
-	LatestAt    *time.Time `json:"latestAt"`
-	CheckedAt   *time.Time `json:"checkedAt"`
+	State            string     `json:"state"`
+	Device           string     `json:"device"`
+	Config           string     `json:"config"`
+	GeneratedAt      *time.Time `json:"generatedAt"`
+	LatestAt         *time.Time `json:"latestAt"`
+	CheckedAt        *time.Time `json:"checkedAt"`
+	ResponseTooLarge bool       `json:"responseTooLarge,omitempty"`
 }
