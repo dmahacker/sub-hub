@@ -217,9 +217,18 @@ func (db *DB) commit(ctx context.Context, b Batch, mode string, advance func(*sq
 		if s.State == "" {
 			s.State = "unknown"
 		}
+		// A native epoch may first be seen through an older connection.
+		// Only its first matching path promotes the observation. Unverified
+		// sources have separate IDs and never receive this update.
 		_, err := tx.ExecContext(ctx, `INSERT INTO segments(instance_id,id,from_ns,to_ns,state,device,config,generated_at_ns,latest_at_ns,checked_at_ns)
 			VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(instance_id,id) DO UPDATE SET
-			from_ns=min(from_ns,excluded.from_ns), to_ns=max(to_ns,excluded.to_ns)`,
+			from_ns=min(from_ns,excluded.from_ns), to_ns=max(to_ns,excluded.to_ns),
+			state=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.state ELSE state END,
+			device=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.device ELSE device END,
+			config=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.config ELSE config END,
+			generated_at_ns=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.generated_at_ns ELSE generated_at_ns END,
+			latest_at_ns=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.latest_at_ns ELSE latest_at_ns END,
+			checked_at_ns=CASE WHEN state='unknown' AND excluded.state='path' THEN excluded.checked_at_ns ELSE checked_at_ns END`,
 			b.InstanceID, s.ID, s.From.UnixNano(), s.To.UnixNano(), s.State, s.Device, s.Config,
 			dbNanos(s.GeneratedAt), dbNanos(s.LatestAt), dbNanos(s.CheckedAt))
 		return err

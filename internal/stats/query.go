@@ -330,10 +330,14 @@ func (r *Result) queryTimeline(ctx context.Context, tx *sql.Tx, selected string)
 	if err != nil {
 		return err
 	}
-	// to_ns is the last detection (inclusive), even on zero-duration runs.
-	rows, err := tx.QueryContext(ctx, `SELECT id,instance_id,from_ns,to_ns,state,device,config FROM segments
+	// Snapshot detections are inclusive, even on zero-duration runs. Native
+	// epochs require a traffic observation in the requested minutes: neither
+	// an idle gap nor an origin-only reference is an observation.
+	rows, err := tx.QueryContext(ctx, `SELECT id,instance_id,from_ns,to_ns,state,device,config FROM segments s
 		WHERE instance_id IN (SELECT value FROM json_each(?)) AND to_ns>=? AND from_ns<?
-		ORDER BY from_ns,instance_id,id`, selected, r.From.UnixNano(), r.To.UnixNano())
+		AND (s.id NOT GLOB ? OR EXISTS (
+			SELECT 1 FROM buckets b WHERE b.instance_id=s.instance_id AND b.observed=s.id AND b.minute>=? AND b.minute<?))
+		ORDER BY from_ns,instance_id,id`, selected, r.From.UnixNano(), r.To.UnixNano(), nativeSegmentPrefix+"*", r.From.Unix(), r.To.Unix())
 	if err != nil {
 		return err
 	}
