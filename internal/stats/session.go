@@ -266,12 +266,15 @@ func (w *Window) degrade() {
 	if len(w.coverage) == 0 {
 		return
 	}
-	// Settling a window advances the timeline even without a new inspection.
-	// Keep one unknown run, but never extend a previously known identity.
+	// An inspection can settle history before an earlier frame finishes
+	// decoding. Never move that endpoint back or extend the known identity.
 	if w.run.State != "unknown" {
-		w.run = newSegment(Segment{State: "unknown"}, w.windowStart(w.lastFrame), w.lastFrame)
+		start := w.windowStart(w.lastFrame)
+		w.run = newSegment(Segment{State: "unknown"}, start, start)
 	}
-	w.run.To = w.lastFrame
+	if w.lastFrame.After(w.run.To) {
+		w.run.To = w.lastFrame
+	}
 	w.finish(w.run, nil)
 }
 

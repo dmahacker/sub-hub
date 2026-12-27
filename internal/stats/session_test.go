@@ -128,6 +128,46 @@ func TestSessionContinuity(t *testing.T) {
 	}
 }
 
+func TestSessionDrainAfterDelayedFrame(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{{"known", "A"}, {"unknown", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := openTestDB(t, t.TempDir())
+			in := dbMust[Instance](t)(db.CreateInstance(ctx, "home", "ws://router:9090", "", true))
+			commit := func(seq int64, b Batch) {
+				t.Helper()
+				b.InstanceID, b.Generation, b.Sequence = in.ID, in.Generation, seq
+				if err := db.Commit(ctx, b); err != nil {
+					t.Fatalf("commit %d: %v; segments: %+v", seq, err, b.Segments)
+				}
+			}
+			var c Counter
+			w := NewWindow(1)
+			o := runtimeProof(tc.config)
+			w.Add(c.Push(snapshot(t, 0, 0, 0)))
+			commit(1, w.Observe(inspection(o, 1, 0, 0)))
+			commit(2, w.Observe(inspection(o, 2, 3, 3)))
+			checked := w.Current()
+			// The 2s frame finished decoding after the 3s inspection.
+			w.Add(c.Push(snapshot(t, 2, 0, 7)))
+			b := w.Drain()
+			commit(3, b)
+			s := onlyRow(t, b).Observed
+			if s.State != "unknown" || s.To != checked.To || s.To.Before(s.From) {
+				t.Fatal("degradation moved the timeline backwards", s)
+			}
+			if tc.config != "" && s.From != checked.To {
+				t.Fatal("degradation overlapped the confirmed run", s)
+			}
+			if tc.config == "" && s.ID != checked.ID {
+				t.Fatal("split an existing unknown run", s)
+			}
+			dbCheck(t, db, 7, `SELECT sum(download) FROM buckets WHERE origin=''`)
+			dbCheck(t, db, int64(2*time.Second), `SELECT sum(to_ns-from_ns) FROM coverage`)
+		})
+	}
+}
+
 func TestSessionChecks(t *testing.T) {
 	var c Counter
 	w := NewWindow(1)
