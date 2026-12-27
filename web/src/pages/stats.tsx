@@ -5,11 +5,12 @@ import { Link } from 'react-router'
 import { api } from '../lib/data'
 import { bytes, fullTime } from '../lib/format'
 import {
-  customRange, dimensions, explore, identityNames, initialView, observation, pageSize, presets, queryBody, statusNames, timeRange, total, trendPath,
+  collectorMode, customRange, dimensions, explore, identityNames, initialView, modeNames, observation, pageSize, presets, queryBody,
+  statusNames, timeRange, total, trendPath,
   type Change, type Coverage, type Dimension, type Instance, type Period, type Result, type Row, type View,
 } from '../lib/stats'
 import { Button, Checkbox, Dot, Empty, FormDialog, Loading, Notice, PageHeader, Select, TextField } from '../ui'
-import { useCollectors } from './collectors'
+import { NativeTiming, useCollectors } from './collectors'
 
 type Update = (change: Change) => void
 
@@ -75,12 +76,14 @@ function Explorer({ instances }: { instances: Instance[] }) {
           {selected.map(i => (
             <span className="inline muted break" key={i.id}>
               <Dot color={i.status === 'collecting' ? 'sage' : i.enabled ? 'ochre' : 'slate'} />
-              {selected.length > 1 && i.name + ' · '}{statusNames[i.status]} · 最后入库 {i.lastCommit ? fullTime(i.lastCommit) : '暂无'}
+              {selected.length > 1 && i.name + ' · '}{modeNames[collectorMode(i)]} · {statusNames[i.status]} · 最后入库 {i.lastCommit ? fullTime(i.lastCommit) : '暂无'}
+              <NativeTiming instance={i} />
             </span>
           ))}
         </div>
         {selected.length > 1 && <p className="hint">各实例直接相加，级联时同一份流量可能被多次统计。</p>}
-        {selected.some(i => i.status !== 'collecting') && <p className="warn-text">未采集的时段不会补记，仍可查询已入库的历史。</p>}
+        {selected.some(i => i.mode === 'native') && <p className="hint">原生分钟每 60 秒读取一次，短暂断连后最多补采最近 10 个已结束分钟。启用、切入或清空后从首个完整分钟开始统计。</p>}
+        {selected.some(i => i.status !== 'collecting') && <p className="warn-text">仍可查询已入库的历史。停用期间的流量和连接快照的缺口不会补记。</p>}
         <PeriodPicker period={view.period} range={range} change={change} />
         {view.filters.length > 0 && <div className="inline">
           <strong>已筛选</strong>
@@ -169,12 +172,13 @@ export function StatsResults({ result, view, instances, change }: { result: Resu
         </div>
         <div>
           <div className="inline break">{coverage.instances.map(i => <span key={i.id}>{name(i.id)} · {coverageText(i)}</span>)}</div>
-          <p className="hint">整体覆盖按所有选中实例在这段时间内已流逝的秒数计算，不受明细筛选影响。未启用、停用和断采均算缺失。短连接或计数冲突会留下未归因量。</p>
+          <p className="hint">整体覆盖按所有选中实例在这段时间内已流逝的秒数计算，不受明细筛选影响。未启用、停用和断采均算缺失。缺口表示没有覆盖；未归因是已记录但无法确定出站的流量。</p>
         </div>
       </section>
       <details className="stats-panel stats-timeline">
         <summary>运行时间轴 · {sessions.length} 段<span className="muted small">按实例和时间查看</span></summary>
-        <p className="hint">时间是检测边界，不一定是实际切换时刻。运行段看当时发生的流量；归属段看连接来自哪一段，长连接可跨段。配置合并同一成品的归属量，三个视角不可相加。</p>
+        <p className="hint">时间不是精确切换时刻。原生统计只记录有流量证据的分钟，同一分钟可有多个段。路径已核验不代表完整配置一致。</p>
+        <p className="hint">运行段看当时发生的流量；归属段看连接来自哪一段，长连接可跨段。配置合并同一成品的归属量，三个视角不可相加。</p>
         {!sessions.length && <p className="muted">此时段没有运行记录。</p>}
         <ol>{sessions.map(s => (
           <li key={s.id} className="inline break">

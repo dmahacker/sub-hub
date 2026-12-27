@@ -20,7 +20,7 @@ export function SettingsPage() {
     <>
       <PageHeader title="设置" />
       <Password />
-      <Block title="流量采集" hint="连接 Mihomo 控制器，查看实际用量和运行中的订阅。">
+      <Block title="流量采集" hint="连接 Mihomo 控制器，选择原生分钟统计或连接快照。统计库会保存控制器密钥、域名和设备 IP。">
         <Link className="button" to="/settings/collectors">管理采集实例</Link>
       </Block>
       <Block title="备份" hint="里面有机场链接和节点密码，请妥善保管。不含流量统计和控制器密钥。">

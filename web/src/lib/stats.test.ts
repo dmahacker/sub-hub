@@ -1,11 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { CollectorStatus } from '../pages/collectors'
-import { StatsResults } from '../pages/stats'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
+import { CollectorForm, CollectorStatus } from '../pages/collectors'
+import { StatsPage, StatsResults } from '../pages/stats'
+import { fullTime } from './format'
 import {
-  collectorBodies, controllerAddress, customRange, explore, initialView, observation, queryBody, timeRange, trendPath, type Bucket, type Instance, type Result,
+  collectorBodies, collectorRequirements, controllerAddress, customRange, explore, initialView, observation, queryBody, timeRange, trendPath,
+  type Bucket, type Instance, type Result,
 } from './stats'
+
+// Render form controls without the browser-only dialog portal.
+vi.mock(import('../ui'), async importOriginal => ({
+  ...await importOriginal(),
+  FormDialog: ({ children, disabled, submit }) => createElement('form', null, children, createElement('button', { disabled }, submit)),
+}))
 
 const now = new Date(2026, 2, 9, 0, 4, 59)
 
@@ -119,11 +129,57 @@ describe('exploring observed bytes', () => {
   })
 })
 
-it('omits blank secrets and tests stored controllers only by ID, never a replacement address', () => {
-  const form = { address: 'ws://router:9090', name: 'home', enabled: true, secret: '' }
-  expect(collectorBodies(form, 'one')).toEqual({ test: { id: 'one' }, save: { name: 'home', enabled: true } })
-  expect(collectorBodies({ ...form, secret: 'new' }, 'one').test).toEqual({ id: 'one', secret: 'new' })
-  expect(collectorBodies({ ...form, secret: 'new' })).toEqual({ test: { address: form.address, secret: 'new' }, save: { ...form, secret: 'new' } })
+describe('collector settings', () => {
+  const form = { address: 'ws://router:9090', name: 'home', enabled: true, secret: '', mode: 'native' as const }
+
+  it.each(['native', 'snapshot'] as const)('tests and saves %s using an address only for new instances', mode => {
+    const create = { ...form, mode, secret: 'new' }
+    expect(collectorBodies(create)).toEqual({ test: { address: form.address, mode, secret: 'new' }, save: create })
+    expect(collectorBodies(create, 'one')).toEqual({
+      test: { id: 'one', mode, secret: 'new' }, save: { name: 'home', enabled: true, mode, secret: 'new' },
+    })
+    expect(collectorBodies({ ...form, mode }, 'one')).toEqual({
+      test: { id: 'one', mode }, save: { name: 'home', enabled: true, mode },
+    })
+  })
+
+  it('requires a nonblank native secret even when disabled, and only reuses a saved one on empty input', () => {
+    expect(collectorRequirements({ ...form, enabled: false }).validSecret).toBe(false)
+    expect(collectorRequirements(form, { ...offline, hasSecret: false }).validSecret).toBe(false)
+    expect(collectorRequirements({ ...form, secret: '  ' }, offline).validSecret).toBe(false)
+    expect(collectorRequirements({ ...form, secret: 'new' }).validSecret).toBe(true)
+    expect(collectorRequirements(form, offline).validSecret).toBe(true)
+    expect(collectorRequirements({ ...form, mode: 'snapshot' }).validSecret).toBe(true)
+  })
+
+  it('requires target-mode tests when switching, enabling or replacing a live key, not for renames', () => {
+    const snapshot = { ...form, mode: 'snapshot' as const }
+    expect(collectorRequirements(form).mustTest).toBe(true)
+    expect(collectorRequirements(form, offline).mustTest).toBe(true)
+    expect(collectorRequirements({ ...snapshot, enabled: false }, native).mustTest).toBe(true)
+    expect(collectorRequirements(form, { ...native, enabled: false }).mustTest).toBe(true)
+    expect(collectorRequirements({ ...form, secret: 'new' }, native).mustTest).toBe(true)
+    expect(collectorRequirements(form, native).mustTest).toBe(false)
+    expect(collectorRequirements(snapshot, offline).mustTest).toBe(false)
+  })
+
+  it('recommends native for new instances, preserves edits and explains collection, testing and privacy', () => {
+    const render = (instance?: Instance, enable = false) => renderToStaticMarkup(createElement(CollectorForm, { instance, enable, onClose: () => {} }))
+    const fresh = render()
+    for (const label of ['采集模式', '原生分钟统计（推荐）', '60 秒', '10 个', '首个完整分钟', '密钥必填', '不入库']) expect(fresh).toContain(label)
+    expect(fresh).not.toContain('一帧')
+    expect(fresh).toMatch(/<button[^>]*disabled=""[^>]*>保存并启用/)
+    const edit = render({ ...offline, mode: 'native' })
+    for (const label of ['原生分钟统计（推荐）', '留空沿用', '不加密', '访问记录']) expect(edit).toContain(label)
+    expect(edit).not.toMatch(/<button[^>]*disabled=""[^>]*>测试连接/)
+    const missing = render({ ...offline, mode: 'native', hasSecret: false })
+    expect(missing).toMatch(/<button[^>]*disabled=""[^>]*>测试连接/)
+    expect(missing).toMatch(/<button[^>]*disabled=""[^>]*>保存/)
+    expect(missing).not.toContain('地址需包含协议')
+    const legacy = render({ ...offline, enabled: false, hasSecret: false }, true)
+    for (const label of ['连接快照（兼容）', '2 秒', '一帧', '启用前']) expect(legacy).toContain(label)
+    expect(legacy).not.toContain('密钥必填')
+  })
 })
 
 it('only accepts an explicit ws(s) host and port, with no path or credentials', () => {
@@ -145,6 +201,41 @@ it('labels offline identity as a past check, not the current subscription', () =
   expect(html).toContain('客厅')
   expect(html).toContain('旧版')
   expect(html).not.toContain('运行中订阅')
+})
+
+const native: Instance = {
+  ...offline, mode: 'native', status: 'collecting', identity: { ...offline.identity, state: 'path' },
+  lastSealedAt: new Date(+now - 60000).toISOString(), lastGapAt: new Date(+now - 120000).toISOString(), lastGap: 'expired',
+}
+
+it('shows sealed time and sanitized native gap reasons separately from path verification', () => {
+  const render = (instance: Instance) => renderToStaticMarkup(createElement(CollectorStatus, { instance }))
+  const html = render(native)
+  for (const text of ['原生分钟', '最近封账', fullTime(native.lastSealedAt!), '最近缺口', '超出补采窗口', fullTime(native.lastGapAt!), '路径已核验']) {
+    expect(html).toContain(text)
+  }
+  expect(html).not.toContain('运行中订阅')
+  expect(render({ ...native, lastGap: 'restart' })).toContain('内核重启')
+  expect(render({ ...native, lastGap: 'clock' })).toContain('时钟跳变')
+  expect(render({ ...native, lastGap: 'private-response' })).not.toContain('private-response')
+  const empty = render({ ...native, lastSealedAt: null, lastGap: '', lastGapAt: null, status: 'invalid_page' })
+  expect(empty).toContain('分钟数据非法')
+  expect(empty).not.toContain('最近缺口')
+  expect(render(offline)).toContain('连接快照')
+  expect(render(offline)).not.toContain('最近封账')
+})
+
+it('shows current mode, native sealing and backfill on the stats page without implying a permanent outage', () => {
+  const render = (instance: Instance) => {
+    const client = new QueryClient()
+    client.setQueryData(['collectors'], { instances: [instance] })
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(StatsPage))))
+  }
+  const html = render({ ...native, status: 'offline' })
+  for (const text of ['原生分钟', '离线', '最近封账', '超出补采窗口', '10 个']) expect(html).toContain(text)
+  expect(html).not.toContain('未采集的时段不会补记')
+  expect(render(offline)).toContain('连接快照')
+  expect(render(offline)).not.toContain('最近封账')
 })
 
 it('distinguishes oversized identity responses from an unmarked subscription while collecting', () => {
@@ -189,6 +280,9 @@ it('renders historical coverage, distinct empty states, sessions and pre-paginat
   result.sessions = [{ ...offline.identity, id: 'one', instanceId: 'home', from, to }]
   const html = render()
   for (const label of ['运行段', '归属段', '客厅', '旧版', '匹配量', '75%', '机场 A', '25%', '下一页']) expect(html).toContain(label)
+  result.sessions[0].state = 'path'
+  expect(render()).toContain('路径已核验 · 客厅 · A')
+  expect(render()).toContain('不代表完整配置')
 })
 
 it('distinguishes special traffic rows from identically named providers by key', () => {

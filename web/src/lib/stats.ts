@@ -2,12 +2,15 @@ import { date } from './format'
 
 export const statusNames = {
   disabled: '未启用', connecting: '连接中', collecting: '采集中', unauthorized: '鉴权失败', offline: '离线',
-  incompatible: '格式不兼容', storage_error: '存储失败',
+  incompatible: '格式不兼容', invalid_page: '分钟数据非法', storage_error: '存储失败',
 }
-export const identityNames = { latest: '最新', old: '旧版', modified: '存在覆写', unknown: '未识别', switching: '切换期间' }
+export const identityNames = { latest: '最新', old: '旧版', modified: '存在覆写', unknown: '未识别', switching: '切换期间', path: '路径已核验' }
+export const modeNames = { native: '原生分钟', snapshot: '连接快照' }
+export type CollectorMode = keyof typeof modeNames
 interface Identity { state: keyof typeof identityNames; device: string; config: string }
 export interface Instance {
   id: string; name: string; address: string; enabled: boolean; hasSecret: boolean
+  mode?: CollectorMode; lastSealedAt?: string | null; lastGap?: string; lastGapAt?: string | null
   status: keyof typeof statusNames; lastSample: string | null; lastCommit: string | null
   identity: Identity & { generatedAt: string | null; latestAt: string | null; checkedAt: string | null; responseTooLarge?: boolean }
 }
@@ -18,12 +21,24 @@ export function controllerAddress(address: string) {
   return !!match && Number(match[1]) > 0 && URL.canParse(address.trim())
 }
 
-export function collectorBodies(form: { name: string; address: string; enabled: boolean; secret: string }, id?: string) {
+interface CollectorInput { name: string; address: string; enabled: boolean; secret: string; mode: CollectorMode }
+
+export function collectorMode(instance?: Instance): CollectorMode {
+  return instance ? instance.mode ?? 'snapshot' : 'native'
+}
+
+export function collectorRequirements({ mode, enabled, secret }: CollectorInput, instance?: Instance) {
+  const validSecret = mode === 'snapshot' || (secret ? !!secret.trim() : !!instance?.hasSecret)
+  const mustTest = (!!instance && mode !== collectorMode(instance)) || (enabled && (!instance?.enabled || !!secret))
+  return { validSecret, mustTest }
+}
+
+export function collectorBodies(form: CollectorInput, id?: string) {
   const endpoint = id ? {} : { address: form.address.trim() }
   const secret = form.secret ? { secret: form.secret } : {}
   return {
-    test: { ...(id ? { id } : endpoint), ...secret },
-    save: { name: form.name.trim(), enabled: form.enabled, ...endpoint, ...secret },
+    test: { mode: form.mode, ...(id ? { id } : endpoint), ...secret },
+    save: { name: form.name.trim(), enabled: form.enabled, mode: form.mode, ...endpoint, ...secret },
   }
 }
 
