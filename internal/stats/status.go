@@ -1,0 +1,25 @@
+package stats
+
+import (
+	"errors"
+	"time"
+)
+
+var ErrInvalidInstance = errors.New("invalid traffic instance")
+
+// InstanceStatus exposes collector state without credentials or internal segment data.
+type InstanceStatus struct {
+	Instance
+	Status     string         `json:"status"`
+	LastSample *time.Time     `json:"lastSample"`
+	Identity   IdentityStatus `json:"identity"`
+}
+
+type IdentityStatus struct {
+	State       string     `json:"state"`
+	Device      string     `json:"device"`
+	Config      string     `json:"config"`
+	GeneratedAt *time.Time `json:"generatedAt"`
+	LatestAt    *time.Time `json:"latestAt"`
+	CheckedAt   *time.Time `json:"checkedAt"`
+}
