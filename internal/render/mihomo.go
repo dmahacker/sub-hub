@@ -88,6 +88,13 @@ func (ir IR) Identity() identity.Output {
 	for _, r := range ir.Rules {
 		payload := r.Value
 		switch r.Type {
+		case "DOMAIN-REGEX":
+			// Mihomo trims ASCII spaces on each comma-separated field before rejoining the regex.
+			parts := strings.Split(payload, ",")
+			for i, part := range parts {
+				parts[i] = strings.Trim(part, " ")
+			}
+			payload = strings.Join(parts, ",")
 		case "GEOIP":
 			payload = strings.ToLower(payload)
 		case "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR":

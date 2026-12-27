@@ -1,4 +1,4 @@
-package core
+package core_test
 
 import (
 	"context"
@@ -17,6 +17,10 @@ import (
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/tunnel"
+
+	"subhub/internal/identity"
+	"subhub/internal/render"
+	"subhub/internal/rules"
 )
 
 func TestHiddenMarkerRuntime(t *testing.T) {
@@ -64,11 +68,19 @@ func TestHiddenMarkerRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const marker = "subhub-meta-0123456789abcdef0123456789abcdef"
-	const base = `rules: ['DOMAIN,blocked.test,policy', 'MATCH,DIRECT']
-proxy-groups:
-- {name: policy, type: select, proxies: [REJECT, DIRECT]}
-`
+	const id = "0123456789abcdef0123456789abcdef"
+	const marker = "subhub-meta-" + id
+	ir := render.IR{
+		Groups: []render.Group{{Name: "policy", Kind: render.KindSelect, Members: []string{"REJECT", "DIRECT"}}},
+		Final:  "DIRECT",
+	}
+	for _, raw := range []string{`DOMAIN,blocked.test`, `DOMAIN-REGEX,^[a-z, 0-9]+\.test$`, "DOMAIN-REGEX,^[a b  ,  ,\tc]+$"} {
+		r, err := rules.ParseRule(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ir.Rules = append(ir.Rules, render.Rule{Rule: r, Group: "policy"})
+	}
 	type proxy struct {
 		Type, Now string
 		All       []string
@@ -76,11 +88,15 @@ proxy-groups:
 	}
 	type view struct {
 		Proxies map[string]proxy
-		Rules   []struct{ Type, Payload, Proxy string }
+		Rules   []identity.Rule
 	}
-	load := func(text string) view {
+	load := func(ir render.IR) view {
 		t.Helper()
-		cfg, err := config.Parse([]byte(text))
+		text, err := (render.Mihomo{}).Render(ir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse(text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +105,7 @@ proxy-groups:
 		var v view
 		get("/proxies", &v)
 		get("/rules", &v)
-		for host, want := range map[string]string{"blocked.test": "REJECT", "other.test": "DIRECT"} {
+		for host, want := range map[string]string{"blocked.test": "REJECT", "a1.test": "REJECT", "other.example": "DIRECT"} {
 			m := &constant.Metadata{Host: host}
 			var got string
 			for _, r := range cfg.Rules {
@@ -106,8 +122,8 @@ proxy-groups:
 		}
 		return v
 	}
-	before := load(base)
-	after := load(base + "- {name: " + marker + ", type: select, hidden: true, proxies: [DIRECT]}\n")
+	before := load(ir)
+	after := load(ir.WithMarker(id))
 	g, marked := before.Proxies["GLOBAL"], after.Proxies["GLOBAL"]
 	t.Logf("GLOBAL %v -> %v, default %q -> %q", g.All, marked.All, g.Now, marked.Now)
 	if g.Now == "" || marked.Now != g.Now || !slices.Equal(marked.All, append(g.All, marker)) {
@@ -120,7 +136,10 @@ proxy-groups:
 	delete(after.Proxies, marker)
 	marked.All = g.All
 	after.Proxies["GLOBAL"] = marked
-	if len(before.Rules) != 2 || !reflect.DeepEqual(before, after) {
+	if len(before.Rules) != len(ir.Rules)+1 || !reflect.DeepEqual(before, after) {
 		t.Fatalf("other proxies or rules changed: %+v -> %+v", before, after)
+	}
+	if got := ir.Identity().Rules; !slices.Equal(got, after.Rules) {
+		t.Fatalf("snapshot %q differs from /rules %q", got, after.Rules)
 	}
 }
