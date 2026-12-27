@@ -134,6 +134,25 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(reader.cursor, ("one", 1))
         self.assertEqual(reader.minutes["one", 1], minute(1))
 
+    def test_static_group_evidence(self):
+        row = traffic_row(3, 5, 1, 2, "a")
+        reader = Reader()
+        for change in [{"groupTypes": []}, {"groupTypes": ["Selector", "Selector"]},
+                       {"groupTypes": ["Invalid"]}, {"groupTypes": [None]},
+                       {"marker": "A" * 32}, {"marker": "subhub-meta-" + "a" * 32},
+                       {"origin": 0}, {"chain": []}]:
+            bad = dict(row, labels=dict(row["labels"], **change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reader.accept(page(dict(minute(1), rows=[bad])), None)
+            self.assertIsNone(reader.cursor)
+        del row["labels"]["groupTypes"]
+        bucket = dict(minute(1), rows=[row])
+        with self.assertRaises(ValueError):
+            reader.accept(page(bucket), None)
+        row["labels"].update(origin=0, marker="")
+        reader.accept(page(bucket), None)  # Unproven chain, no groupTypes evidence.
+        self.assertEqual(reader.totals(), (3, 5))
+
     def test_bad_group_rolls_back_whole_page(self):
         reader = Reader()
         row = traffic_row(3, 5, 1, 2, "a")
@@ -153,11 +172,21 @@ class ReaderTest(unittest.TestCase):
 def traffic_row(up, down, origin, observed, marker, group="ProbeTCP"):
     return {"labels": {"origin": origin, "marker": marker * 32,
                        "sourceIP": "127.0.0.1", "host": "", "rule": "Network",
-                       "rulePayload": "", "chain": ["DIRECT", group], "terminalType": "Direct"},
+                       "rulePayload": "", "chain": ["DIRECT", group], "terminalType": "Direct",
+                       "groupTypes": ["Selector"]},
             "observed": observed, "reason": "", "upload": up, "download": down}
 
 
 class LoopbackTest(unittest.TestCase):
+    def test_wait_for_tcp_forwarding_after_controller(self):
+        with patch.object(probe, "tcp_pair") as pair, patch.object(probe.time, "sleep"):
+            pair.side_effect = [ConnectionRefusedError(), pair.return_value]
+            probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
+            self.assertEqual(pair.call_count, 2)
+            pair.side_effect = ConnectionRefusedError()
+            with self.assertRaisesRegex(ValueError, "tunnel startup timeout"):
+                probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
+
     def test_failed_startup_reaps_child_and_removes_config(self):
         with patch.object(probe.subprocess, "Popen") as popen:
             child = popen.return_value.__enter__.return_value
@@ -207,6 +236,12 @@ class LoopbackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "first active minute"):
             self.run_traffic(page(first), page(second), calls)
         self.assertEqual(sum(path.startswith("/traffic") for path, _ in calls), 2)
+
+    def test_unexpected_group_type_fails_attribution(self):
+        first, second = self.traffic_minutes()
+        first["rows"][3]["labels"]["groupTypes"] = ["Fallback"]
+        with self.assertRaisesRegex(ValueError, "ProbeUDP attribution"):
+            probe.check_rows(first, second)
 
     def test_traffic_and_attribution(self):
         first, second = self.traffic_minutes()

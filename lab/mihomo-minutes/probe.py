@@ -60,6 +60,24 @@ def validate_minute(bucket, seq, previous):
     validate_rows(bucket)
 
 
+def validate_labels(labels):
+    origin = uint(labels.get("origin"))
+    chain = labels.get("chain")
+    require(all(isinstance(labels.get(k), str) for k in
+                ("marker", "sourceIP", "host", "rule", "rulePayload", "terminalType"))
+            and isinstance(chain, list) and all(isinstance(name, str) for name in chain),
+            "invalid labels")
+    if not origin:
+        require(not labels["marker"] and "groupTypes" not in labels, "unverified origin evidence")
+        return
+    require(chain and labels["terminalType"] and re.fullmatch(r"[0-9a-f]{32}", labels["marker"]),
+            "invalid origin evidence")
+    types = labels.get("groupTypes", [])
+    require(isinstance(types, list) and len(types) == len(chain) - 1
+            and all(t in ("Selector", "URLTest", "Fallback", "LoadBalance") for t in types),
+            "invalid static group evidence")
+
+
 def validate_rows(bucket):
     rows = bucket.get("rows")
     if not isinstance(rows, list) or len(rows) > 1026:
@@ -72,11 +90,7 @@ def validate_rows(bucket):
         if reason == "":
             groups += 1
             require(groups <= 1024, "too many ordinary groups")
-            uint(labels.get("origin"))
-            require(all(isinstance(labels.get(k), str) for k in
-                        ("marker", "sourceIP", "host", "rule", "rulePayload", "terminalType"))
-                    and isinstance(labels.get("chain"), list)
-                    and all(isinstance(name, str) for name in labels["chain"]), "invalid labels")
+            validate_labels(labels)
             key = (json.dumps(labels, sort_keys=True), observed)
         else:
             require(reason in ("overflow", "unsafe") and not labels and observed == 0, "invalid fallback")
@@ -244,6 +258,7 @@ def check_rows(first, second):
         labels = row["labels"]
         require(not row["reason"] and labels["sourceIP"] == LOOPBACK and labels["marker"] == marker
                 and labels["chain"] == ["DIRECT", group] and labels["terminalType"].lower() == "direct"
+                and labels.get("groupTypes") == ["Selector"]
                 and labels["rule"].lower() == "network", f"incorrect {group} attribution")
         return labels["origin"], row["observed"]
 
@@ -303,6 +318,17 @@ def exercise(controller, tcp, udp, tcp_addr, udp_addr, config_a, config_b):
             "upload": delta[0], "download": delta[1], "groups": [len(m["rows"]) for m in active]}
 
 
+def wait_for_tunnel(address, server):
+    # /version can be live before the tunnel forwards. Do not send any bytes before baseline.
+    for _ in range(20):
+        try:
+            with tcp_pair(address, server):
+                return
+        except (ConnectionRefusedError, TimeoutError):
+            time.sleep(0.05)
+    raise ValueError("tunnel startup timeout")
+
+
 def verify(binary):
     binary = binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as home, \
@@ -333,6 +359,9 @@ def verify(binary):
                         time.sleep(0.05)
                 else:
                     raise ValueError("controller startup timeout")
+                tcp.settimeout(0.2)
+                wait_for_tunnel(tcp_addr, tcp)
+                tcp.settimeout(5)
                 return exercise(controller, tcp, udp, tcp_addr, udp_addr, a, b)
             finally:
                 child.terminate()
