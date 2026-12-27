@@ -16,6 +16,16 @@ export interface Instance {
 }
 export interface Collectors { instances: Instance[]; sizeBytes: number; retentionDays: number }
 
+export function gapReason(gap: string) {
+  switch (gap) {
+    case 'restart': return '内核重启'
+    case 'expired': return '超出补采窗口'
+    case 'clock': return '时钟跳变'
+    case 'boundary': return '清空后首次同步前已封账的分钟不补采'
+    default: return '原因未知'
+  }
+}
+
 export function controllerAddress(address: string) {
   const match = /^wss?:\/\/[^\s/@?#\\]+:(\d+)$/i.exec(address.trim())
   return !!match && Number(match[1]) > 0 && URL.canParse(address.trim())

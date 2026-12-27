@@ -158,8 +158,11 @@ func (m *Manager) List(ctx context.Context) ([]InstanceStatus, error) {
 			}
 			s.LastSealedAt = optionalTime(state.Cursor.To)
 			switch state.Gap {
-			case "restart", "expired", "clock":
+			case "restart", "expired", "clock", "boundary":
 				s.LastGap, s.LastGapAt = state.Gap, optionalTime(state.GapAt)
+			}
+			if state.PendingBaseline && in.Enabled {
+				s.LastGap, s.LastGapAt = "boundary", optionalTime(state.Since)
 			}
 		}
 		out = append(out, s)
@@ -209,37 +212,42 @@ func (m *Manager) TestMode(ctx context.Context, id, address string, secret *stri
 	if mode == "" {
 		mode = ModeSnapshot
 	}
+	_, err := m.testController(ctx, address, key, mode)
+	return err
+}
+
+func (m *Manager) testController(ctx context.Context, address, key, mode string) (nativeCursor, error) {
 	if !validCollectionMode(mode, key) {
-		return ErrInvalidInstance
+		return nativeCursor{}, ErrInvalidInstance
 	}
 	client, err := m.controller(address, key)
 	if err != nil {
-		return ErrInvalidInstance
+		return nativeCursor{}, ErrInvalidInstance
 	}
 	select {
 	case m.tests <- struct{}{}:
 		defer func() { <-m.tests }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return nativeCursor{}, ctx.Err()
 	}
 	if mode == ModeNative {
-		_, err := client.Minutes(ctx, nativeCursor{})
-		return err
+		page, err := client.Minutes(ctx, nativeCursor{})
+		return page.Next, err
 	}
-	return client.Test(ctx)
+	return nativeCursor{}, client.Test(ctx)
 }
 
-func (m *Manager) preflight(ctx context.Context, id, address, secret, mode string) error {
+func (m *Manager) preflight(ctx context.Context, id, address, secret, mode string) (nativeCursor, error) {
 	instances, err := m.db.Instances(ctx)
 	if err != nil {
-		return err
+		return nativeCursor{}, err
 	}
 	for _, in := range instances {
 		if in.Enabled && in.Address == address && in.ID != id {
-			return ErrInvalidInstance
+			return nativeCursor{}, ErrInvalidInstance
 		}
 	}
-	return m.TestMode(ctx, "", address, &secret, mode)
+	return m.testController(ctx, address, secret, mode)
 }
 
 func (m *Manager) Create(ctx context.Context, name, address, secret string, enabled bool) error {
@@ -256,14 +264,15 @@ func (m *Manager) CreateMode(ctx context.Context, name, address, secret string, 
 	}
 	m.changes.Lock()
 	defer m.changes.Unlock()
+	var baseline nativeCursor
 	if enabled {
-		if err := m.preflight(ctx, "", address, secret, mode); err != nil {
+		if baseline, err = m.preflight(ctx, "", address, secret, mode); err != nil {
 			return err
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	in, err := m.db.CreateInstanceMode(ctx, name, address, secret, enabled, mode)
+	in, err := m.db.createInstanceMode(ctx, name, address, secret, enabled, mode, baseline)
 	if err == nil {
 		m.start(in)
 	}
@@ -298,8 +307,9 @@ func (m *Manager) UpdateMode(ctx context.Context, id, name string, enabled bool,
 	if !validCollectionMode(mode, key) {
 		return ErrInvalidInstance
 	}
+	var baseline nativeCursor
 	if enabled && (!in.Enabled || changed || mode != in.Mode) {
-		if err := m.preflight(ctx, id, in.Address, key, mode); err != nil {
+		if baseline, err = m.preflight(ctx, id, in.Address, key, mode); err != nil {
 			return err
 		}
 	} else if !enabled && mode != in.Mode {
@@ -323,7 +333,7 @@ func (m *Manager) UpdateMode(ctx context.Context, id, name string, enabled bool,
 			cancel()
 			m.mu.Lock()
 		}
-		return m.db.UpdateInstanceMode(ctx, id, name, enabled, secret, mode)
+		return m.db.updateInstanceMode(ctx, id, name, enabled, secret, mode, baseline)
 	}, mode != in.Mode || (mode == ModeNative && enabled != in.Enabled))
 }
 
@@ -331,10 +341,7 @@ func (m *Manager) Clear(ctx context.Context, id string) error {
 	m.changes.Lock()
 	defer m.changes.Unlock()
 	return m.replace(id, func(*collector) (Instance, error) {
-		if err := m.db.Clear(ctx, id); err != nil {
-			return Instance{}, err
-		}
-		return m.db.Instance(context.WithoutCancel(ctx), id)
+		return m.db.clearInstance(ctx, id)
 	}, true)
 }
 

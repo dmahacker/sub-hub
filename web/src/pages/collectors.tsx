@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { api, queries, useAction } from '../lib/data'
 import { bytes, fullTime } from '../lib/format'
 import {
-  collectorBodies, collectorMode, collectorRequirements, controllerAddress, identityNames, modeNames, statusNames,
+  collectorBodies, collectorMode, collectorRequirements, controllerAddress, gapReason, identityNames, modeNames, statusNames,
   type CollectorMode, type Collectors, type Instance,
 } from '../lib/stats'
 import { toast } from '../lib/toast'
@@ -50,15 +50,6 @@ export function CollectorsPage() {
       {adding && <CollectorForm onClose={() => setAdding(false)} />}
     </>
   )
-}
-
-function gapReason(gap: string) {
-  switch (gap) {
-    case 'restart': return '内核重启'
-    case 'expired': return '超出补采窗口'
-    case 'clock': return '时钟跳变'
-    default: return '原因未知'
-  }
 }
 
 export function NativeTiming({ instance }: { instance: Instance }) {
@@ -123,7 +114,7 @@ function Collector({ instance }: { instance: Instance }) {
       </div>
       {(dialog === 'edit' || dialog === 'enable') && <CollectorForm instance={instance} enable={dialog === 'enable'} onClose={close} />}
       {dialog === 'clear' && <FormDialog danger title="清空历史？" submit="清空历史" onSubmit={remove} onClose={close}
-        description={`「${instance.name}」的统计和运行记录将永久删除，实例设置、密钥和启停状态会保留。${instance.mode === 'native' ? '清空后从首个完整分钟开始，不补采之前的流量。' : ''}`} />}
+        description={`「${instance.name}」的统计和运行记录将永久删除，实例设置、密钥和启停状态会保留。${instance.mode === 'native' ? '清空后首次同步时只确认起点，不补采已封账的分钟。' : ''}`} />}
       {dialog === 'delete' && <FormDialog danger title="删除实例？" submit="删除实例" onSubmit={remove} onClose={close}
         description={`将停止采集并永久删除「${instance.name}」的设置、密钥和全部统计记录。此操作无法撤销。`} />}
     </section>
@@ -174,7 +165,7 @@ export function CollectorForm({ instance, enable, onClose }: { instance?: Instan
         options={[{ value: 'native', label: '原生分钟统计（推荐）' }, { value: 'snapshot', label: '连接快照（兼容）' }]}
         onChange={v => { setMode(v as CollectorMode); resetTest() }}
         hint={native
-          ? '需支持分钟接口的内核。每 60 秒读取已结束的分钟，最多补采最近 10 个已结束分钟。启用、切入或清空后，从首个完整分钟开始统计。'
+          ? '需支持分钟接口的内核。每 60 秒读取已结束的分钟，最多补采最近 10 个已结束分钟。启用或切入后，从首个完整分钟开始统计。清空后首次同步只确认起点，不补采已封账的分钟。'
           : '适用于不支持分钟接口的内核。约每 2 秒读取活跃连接，短连接可能无法归因，断采不补记。'} />
       <TextField label="控制器地址" type="url" required value={address} readOnly={!!instance} disabled={testing}
         onChange={v => { setAddress(v); resetTest() }} placeholder="wss://router.example:9090"

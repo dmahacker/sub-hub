@@ -151,6 +151,16 @@ func dbInit(db *sql.DB) error {
 			return err
 		}
 	}
+	var hasPending bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('native_state') WHERE name='pending_baseline')`).Scan(&hasPending); err != nil {
+		return err
+	}
+	if !hasPending {
+		// Already-active instances must resume from their saved cursor.
+		if _, err := tx.Exec(`ALTER TABLE native_state ADD COLUMN pending_baseline INTEGER NOT NULL DEFAULT 0 CHECK(pending_baseline IN (0,1))`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

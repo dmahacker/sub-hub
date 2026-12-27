@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -249,13 +250,18 @@ func TestNativeStoreClearDelete(t *testing.T) {
 	db = openTestDB(t, dir)
 	cleared := dbMust[nativeState](t)(db.NativeState(ctx, in.ID))
 	want := nativeCursor{Process: "p", After: 2, Latest: 2}
-	if cleared.Since.Before(start) || cleared.Since.After(time.Now()) || cleared != (nativeState{Since: cleared.Since, Cursor: want}) {
+	if cleared.Since.Before(start) || cleared.Since.After(time.Now()) || cleared != (nativeState{Since: cleared.Since, Cursor: want, PendingBaseline: true}) {
 		t.Fatalf("clear did not persist: %+v", cleared)
 	}
 	if err := db.CommitNative(ctx, b, cleared, cleared); !errors.Is(err, DBErrStaleBatch) {
 		t.Fatalf("old generation: %v", err)
 	}
 	b.Generation++
+	stale := cleared
+	stale.PendingBaseline = false
+	if err := db.CommitNative(ctx, b, stale, stale); !errors.Is(err, DBErrStaleBatch) {
+		t.Fatalf("missing pending flag in CAS: %v", err)
+	}
 	if err := db.CommitNative(ctx, b, prev, next); !errors.Is(err, DBErrStaleBatch) {
 		t.Fatalf("old activation: %v", err)
 	}
@@ -270,5 +276,59 @@ func TestNativeStoreClearDelete(t *testing.T) {
 	}
 	if err := db.CommitNative(ctx, b, cleared, cleared); !errors.Is(err, DBErrStaleBatch) {
 		t.Fatalf("deleted write: %v", err)
+	}
+}
+
+func TestManagerClearRollsBackUnreadableInstance(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t, t.TempDir())
+	in := dbMust[Instance](t)(db.CreateInstance(ctx, "home", "ws://home:1", "", true))
+	if err := db.Commit(ctx, Batch{InstanceID: in.ID, Generation: in.Generation, Sequence: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// A malformed boolean makes scanning the replacement worker fail. The
+	// generation and the old worker's checkpoint must still agree afterwards.
+	dbMust[sql.Result](t)(db.db.Exec(`UPDATE instances SET enabled=2`))
+	if err := NewManager(db, nil).Clear(ctx, in.ID); err == nil {
+		t.Fatal("unreadable instance accepted")
+	}
+	dbCheck(t, db, in.Generation, "SELECT generation FROM instances")
+	dbCheck(t, db, 1, "SELECT sequence FROM instances")
+}
+
+func TestNativeStoreMigrateActiveCursor(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := openTestDB(t, dir)
+	in := dbMust[Instance](t)(db.CreateInstanceMode(ctx, "home", "ws://home:1", "key", true, ModeNative))
+	dbMust[sql.Result](t)(db.db.Exec(`UPDATE native_state SET process='p',after_seq='4',latest_seq='6'`))
+	want := dbMust[nativeState](t)(db.NativeState(ctx, in.ID))
+	dbMust[sql.Result](t)(db.db.Exec(`ALTER TABLE native_state DROP COLUMN pending_baseline`))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openTestDB(t, dir)
+	if got := dbMust[nativeState](t)(db.NativeState(ctx, in.ID)); got != want || got.PendingBaseline {
+		t.Fatalf("migration lost restart checkpoint: %+v", got)
+	}
+}
+
+func TestNativeStoreActivationRollback(t *testing.T) {
+	ctx := t.Context()
+	m, c, in := nativeManagerTest(t)
+	c.minutes = func(context.Context, nativeCursor) (nativePage, error) {
+		return collectorPage(4, time.Now().UTC()), nil
+	}
+	disabled := dbMust[Instance](t)(m.db.UpdateInstance(ctx, in.ID, "home", false, nil))
+	before := dbMust[nativeState](t)(m.db.NativeState(ctx, in.ID))
+	dbMust[sql.Result](t)(m.db.db.Exec(`CREATE TRIGGER fail BEFORE INSERT ON native_state BEGIN SELECT RAISE(FAIL,'storage failure'); END`))
+	if err := m.Update(ctx, in.ID, "new", true, nil); err == nil {
+		t.Fatal("expected failed baseline write")
+	}
+	if got := dbMust[Instance](t)(m.db.Instance(ctx, in.ID)); got != disabled {
+		t.Fatal(got)
+	}
+	if got := dbMust[nativeState](t)(m.db.NativeState(ctx, in.ID)); got != before {
+		t.Fatal(got)
 	}
 }

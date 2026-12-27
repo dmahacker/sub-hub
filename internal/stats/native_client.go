@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -32,6 +33,9 @@ func (c *Client) Minutes(ctx context.Context, cur nativeCursor) (nativePage, err
 		path += "?process=" + cur.Process + "&after=" + strconv.FormatUint(cur.After, 10)
 	}
 	data, err := c.getData(ctx, path, 4<<20)
+	if errors.Is(err, ErrTooLarge) {
+		return nativePage{}, errors.Join(ErrInvalidPage, ErrTooLarge)
+	}
 	if err != nil {
 		return nativePage{}, err
 	}

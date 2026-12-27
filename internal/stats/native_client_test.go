@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -184,7 +185,8 @@ func TestNativeClientTransport(t *testing.T) {
 				io.WriteString(w, "private response")
 			}))
 			defer s.Close()
-			if _, err := controllerClient(t, s.URL, "test").Minutes(t.Context(), nativeCursor{}); err != want {
+			_, err := controllerClient(t, s.URL, "test").Minutes(t.Context(), nativeCursor{})
+			if !errors.Is(err, want) || (status == 200 && !errors.Is(err, ErrInvalidPage)) {
 				t.Fatalf("got %v, want %v", err, want)
 			}
 		})

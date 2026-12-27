@@ -579,7 +579,7 @@ func TestManagerNativeSettings(t *testing.T) {
 	if err := m.Update(ctx, s.ID, "new", true, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitNativeStatus(t, m, "collecting"); got.Mode != ModeNative || got.Name != "new" || got.Sequence != 1 {
+	if got := waitNativeStatus(t, m, "collecting"); got.Mode != ModeNative || got.Name != "new" || got.Sequence != 0 {
 		t.Fatal(got)
 	}
 	stop()

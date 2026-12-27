@@ -44,6 +44,10 @@ func (db *DB) CreateInstance(ctx context.Context, name, address, secret string, 
 }
 
 func (db *DB) CreateInstanceMode(ctx context.Context, name, address, secret string, enabled bool, mode string) (Instance, error) {
+	return db.createInstanceMode(ctx, name, address, secret, enabled, mode, nativeCursor{})
+}
+
+func (db *DB) createInstanceMode(ctx context.Context, name, address, secret string, enabled bool, mode string, baseline nativeCursor) (Instance, error) {
 	if mode == "" {
 		mode = ModeSnapshot
 	}
@@ -61,7 +65,7 @@ func (db *DB) CreateInstanceMode(ctx context.Context, name, address, secret stri
 		return Instance{}, err
 	}
 	if mode == ModeNative {
-		if err := dbResetNative(ctx, tx, in.ID, enabled); err != nil {
+		if err := dbResetNative(ctx, tx, in.ID, enabled, baseline, false); err != nil {
 			return Instance{}, err
 		}
 	}
@@ -77,6 +81,10 @@ func (db *DB) UpdateInstance(ctx context.Context, id, name string, enabled bool,
 // UpdateInstanceMode preserves the stored mode when omitted. Only a mode
 // change or native activation transition invalidates the old worker generation.
 func (db *DB) UpdateInstanceMode(ctx context.Context, id, name string, enabled bool, secret *string, mode string) (Instance, error) {
+	return db.updateInstanceMode(ctx, id, name, enabled, secret, mode, nativeCursor{})
+}
+
+func (db *DB) updateInstanceMode(ctx context.Context, id, name string, enabled bool, secret *string, mode string, baseline nativeCursor) (Instance, error) {
 	if mode != "" && mode != ModeSnapshot && mode != ModeNative {
 		return Instance{}, ErrInvalidInstance
 	}
@@ -105,7 +113,7 @@ func (db *DB) UpdateInstanceMode(ctx context.Context, id, name string, enabled b
 	case mode == ModeSnapshot && oldMode == ModeNative:
 		_, err = tx.ExecContext(ctx, `DELETE FROM native_state WHERE instance_id=?`, id)
 	case mode == ModeNative && (oldMode != mode || (enabled && !wasEnabled)):
-		err = dbResetNative(ctx, tx, id, enabled)
+		err = dbResetNative(ctx, tx, id, enabled, baseline, false)
 	}
 	if err != nil {
 		return Instance{}, err
@@ -145,24 +153,29 @@ func (db *DB) DeleteInstance(ctx context.Context, id string) error {
 }
 
 func (db *DB) Clear(ctx context.Context, id string) error {
+	_, err := db.clearInstance(ctx, id)
+	return err
+}
+
+func (db *DB) clearInstance(ctx context.Context, id string) (Instance, error) {
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Instance{}, err
 	}
 	defer tx.Rollback()
-	var mode string
-	if err := tx.QueryRowContext(ctx, `UPDATE instances SET generation=generation+1,sequence=0,last_commit_ns=NULL WHERE id=? RETURNING mode`, id).Scan(&mode); err != nil {
-		return err
+	in, err := dbScanInstance(tx.QueryRowContext(ctx, `UPDATE instances SET generation=generation+1,sequence=0,last_commit_ns=NULL WHERE id=? RETURNING `+dbInstanceFields, id))
+	if err != nil {
+		return Instance{}, err
 	}
-	if mode == ModeNative {
-		if err := dbResetNative(ctx, tx, id, true); err != nil {
-			return err
+	if in.Mode == ModeNative {
+		if err := dbResetNative(ctx, tx, id, true, nativeCursor{}, true); err != nil {
+			return Instance{}, err
 		}
 	}
 	for _, table := range []string{"buckets", "labels", "segments", "coverage", "conflicts"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE instance_id=?`, id); err != nil {
-			return err
+			return Instance{}, err
 		}
 	}
-	return tx.Commit()
+	return in, tx.Commit()
 }
