@@ -23,8 +23,17 @@ func dbResetNative(ctx context.Context, tx *sql.Tx, id string, start bool, basel
 	// Preflight validates one page, but the entire advertised window predates
 	// activation. Do not use that page's partial cursor or end timestamp.
 	if baseline.Process != "" {
+		// An empty-cursor preflight cannot detect a stale same-process response.
+		var previous uint64
+		err := tx.QueryRowContext(ctx, `SELECT latest_seq FROM native_state WHERE instance_id=? AND process=?`, id, baseline.Process).Scan(&previous)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if baseline.Latest < previous {
+			return ErrInvalidPage
+		}
 		latest := strconv.FormatUint(baseline.Latest, 10)
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO native_state(instance_id,since_ns,process,after_seq,latest_seq) VALUES(?,?,?,?,?)`, id, dbNanos(since), baseline.Process, latest, latest)
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO native_state(instance_id,since_ns,process,after_seq,latest_seq) VALUES(?,?,?,?,?)`, id, dbNanos(since), baseline.Process, latest, latest)
 		return err
 	}
 	// After a clock rollback, Since alone can admit old buckets. On clear or

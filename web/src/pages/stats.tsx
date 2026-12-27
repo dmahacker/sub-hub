@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { api } from '../lib/data'
 import { bytes, fullTime } from '../lib/format'
 import {
-  collectorMode, customRange, dimensions, explore, identityNames, initialView, modeNames, observation, pageSize, presets, queryBody,
+  collectorMode, customRange, dimensions, explore, identityNames, initialView, modeNames, nativeClearHint, observation, pageSize, presets, queryBody,
   statusNames, timeRange, total, trendPath,
   type Change, type Coverage, type Dimension, type Instance, type Period, type Result, type Row, type View,
 } from '../lib/stats'
@@ -82,7 +82,7 @@ function Explorer({ instances }: { instances: Instance[] }) {
           ))}
         </div>
         {selected.length > 1 && <p className="hint">各实例直接相加，级联时同一份流量可能被多次统计。</p>}
-        {selected.some(i => i.mode === 'native') && <p className="hint">原生分钟每 60 秒读取一次，短暂断连后最多补采最近 10 个已结束分钟。启用、切入或清空后从首个完整分钟开始统计。</p>}
+        {selected.some(i => i.mode === 'native') && <p className="hint">原生分钟每 60 秒读取一次，短暂断连后最多补采最近 10 个已结束分钟。启用或切入后从首个完整分钟开始统计。{nativeClearHint}。</p>}
         {selected.some(i => i.status !== 'collecting') && <p className="warn-text">仍可查询已入库的历史。停用期间的流量和连接快照的缺口不会补记。</p>}
         <PeriodPicker period={view.period} range={range} change={change} />
         {view.filters.length > 0 && <div className="inline">

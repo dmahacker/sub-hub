@@ -332,3 +332,32 @@ func TestNativeStoreActivationRollback(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestNativeStoreReactivateRejectsRegressedLatest(t *testing.T) {
+	ctx := t.Context()
+	for _, after := range []uint64{20, 17} {
+		m, c, in := nativeManagerTest(t)
+		dbMust[sql.Result](t)(m.db.db.Exec(`UPDATE native_state SET process='p',after_seq=?,latest_seq='20' WHERE instance_id=?`, after, in.ID))
+		disabled := dbMust[Instance](t)(m.db.UpdateInstance(ctx, in.ID, "home", false, nil))
+		before := dbMust[nativeState](t)(m.db.NativeState(ctx, in.ID))
+		page := collectorPage(18, time.Now().UTC())
+		c.minutes = func(context.Context, nativeCursor) (nativePage, error) { return page, nil }
+		key := "new-key"
+		if err := m.Update(ctx, in.ID, "new", true, &key); !errors.Is(err, ErrInvalidPage) {
+			t.Fatalf("after=%d: expected invalid page, got %v", after, err)
+		}
+		if got := dbMust[Instance](t)(m.db.Instance(ctx, in.ID)); got != disabled || dbMust[string](t)(m.db.Secret(ctx, in.ID)) != "key" {
+			t.Fatalf("settings changed: %+v", got)
+		}
+		if got := dbMust[nativeState](t)(m.db.NativeState(ctx, in.ID)); got != before {
+			t.Fatalf("checkpoint changed: %+v", got)
+		}
+		page.Process, page.Next.Process = "q", "q"
+		if err := m.Update(ctx, in.ID, "new", true, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := dbMust[nativeState](t)(m.db.NativeState(ctx, in.ID)); got.Cursor != (nativeCursor{Process: "q", After: 18, Latest: 18}) {
+			t.Fatalf("wrong new-process baseline: %+v", got)
+		}
+	}
+}

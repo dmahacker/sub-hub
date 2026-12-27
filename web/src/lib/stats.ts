@@ -6,6 +6,7 @@ export const statusNames = {
 }
 export const identityNames = { latest: '最新', old: '旧版', modified: '存在覆写', unknown: '未识别', switching: '切换期间', path: '路径已核验' }
 export const modeNames = { native: '原生分钟', snapshot: '连接快照' }
+export const nativeClearHint = '清空后首次成功同步前已封账的分钟不补采'
 export type CollectorMode = keyof typeof modeNames
 interface Identity { state: keyof typeof identityNames; device: string; config: string }
 export interface Instance {
@@ -21,7 +22,7 @@ export function gapReason(gap: string) {
     case 'restart': return '内核重启'
     case 'expired': return '超出补采窗口'
     case 'clock': return '时钟跳变'
-    case 'boundary': return '清空后首次同步前已封账的分钟不补采'
+    case 'boundary': return nativeClearHint
     default: return '原因未知'
   }
 }
