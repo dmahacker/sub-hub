@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS instances (
 	sequence INTEGER NOT NULL DEFAULT 0, last_commit_ns INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS enabled_addresses ON instances(address) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS native_state (
+	instance_id TEXT PRIMARY KEY REFERENCES instances(id) ON DELETE CASCADE,
+	since_ns INTEGER, process TEXT NOT NULL DEFAULT '',
+	after_seq TEXT NOT NULL DEFAULT '0', latest_seq TEXT NOT NULL DEFAULT '0',
+	to_ns INTEGER, gap TEXT NOT NULL DEFAULT '', gap_at_ns INTEGER
+) STRICT;
 CREATE TABLE IF NOT EXISTS segments (
 	instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE, id TEXT NOT NULL,
 	from_ns INTEGER NOT NULL, to_ns INTEGER NOT NULL, state TEXT NOT NULL,
@@ -120,11 +126,32 @@ func Open(dir string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(dbSchema); err != nil {
+	if err := dbInit(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return &DB{db: db, path: path}, nil
+}
+
+func dbInit(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(dbSchema); err != nil {
+		return err
+	}
+	var hasMode bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('instances') WHERE name='mode')`).Scan(&hasMode); err != nil {
+		return err
+	}
+	if !hasMode {
+		if _, err := tx.Exec(`ALTER TABLE instances ADD COLUMN mode TEXT NOT NULL DEFAULT 'snapshot' CHECK(mode IN ('snapshot','native'))`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (db *DB) Close() error { return db.db.Close() }
@@ -147,13 +174,19 @@ func (db *DB) SizeBytes() (int64, error) {
 // Commit claims the sequence in the first write, so clear/delete either see
 // the whole batch or invalidate it before it can write any history.
 func (db *DB) Commit(ctx context.Context, b Batch) error {
+	return db.commit(ctx, b, ModeSnapshot, nil)
+}
+
+func (db *DB) commit(ctx context.Context, b Batch, mode string, advance func(*sql.Tx) error) error {
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE instances SET sequence=?,last_commit_ns=? WHERE id=? AND generation=? AND sequence<?`,
-		b.Sequence, time.Now().UnixNano(), b.InstanceID, b.Generation, b.Sequence)
+	// A disabled snapshot collector may still be flushing a pending batch.
+	res, err := tx.ExecContext(ctx, `UPDATE instances SET sequence=?,last_commit_ns=?
+		WHERE id=? AND generation=? AND sequence<? AND mode=? AND (enabled=1 OR mode='snapshot')`,
+		b.Sequence, time.Now().UnixNano(), b.InstanceID, b.Generation, b.Sequence, mode)
 	if err != nil {
 		return err
 	}
@@ -161,6 +194,11 @@ func (db *DB) Commit(ctx context.Context, b Batch) error {
 		return err
 	} else if n == 0 {
 		return DBErrStaleBatch
+	}
+	if advance != nil {
+		if err := advance(tx); err != nil {
+			return err
+		}
 	}
 	for _, span := range b.Coverage {
 		if err := dbCover(ctx, tx, b.InstanceID, span); err != nil {

@@ -1,0 +1,72 @@
+package stats
+
+import (
+	"context"
+	"database/sql"
+	"strconv"
+	"time"
+)
+
+type nativeState struct {
+	Cursor nativeCursor
+	Since  time.Time
+	Gap    string
+	GapAt  time.Time
+}
+
+func dbResetNative(ctx context.Context, tx *sql.Tx, id string, start bool) error {
+	var since time.Time
+	if start {
+		since = time.Now()
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO native_state(instance_id,since_ns) VALUES(?,?)`, id, dbNanos(since))
+	return err
+}
+
+// NativeState returns sql.ErrNoRows for snapshot and deleted instances.
+func (db *DB) NativeState(ctx context.Context, id string) (nativeState, error) {
+	var state nativeState
+	var since, to, gapAt sql.NullInt64
+	c := &state.Cursor
+	err := db.db.QueryRowContext(ctx, `SELECT since_ns,process,after_seq,latest_seq,to_ns,gap,gap_at_ns
+		FROM native_state WHERE instance_id=?`, id).Scan(&since, &c.Process, &c.After, &c.Latest, &to, &state.Gap, &gapAt)
+	if err != nil {
+		return nativeState{}, err
+	}
+	if since.Valid {
+		state.Since = time.Unix(0, since.Int64).UTC()
+	}
+	if to.Valid {
+		c.To = time.Unix(0, to.Int64).UTC()
+	}
+	if gapAt.Valid {
+		state.GapAt = time.Unix(0, gapAt.Int64).UTC()
+	}
+	return state, nil
+}
+
+// CommitNative advances the persisted page checkpoint even for an empty batch.
+// Since belongs to the activation, not the page; only settings and Clear reset it.
+func (db *DB) CommitNative(ctx context.Context, b Batch, previous, next nativeState) error {
+	if !next.Since.Equal(previous.Since) {
+		return DBErrStaleBatch
+	}
+	return db.commit(ctx, b, ModeNative, func(tx *sql.Tx) error {
+		// SQLite INTEGER is signed. Store both protocol uint64s as decimal text.
+		old, cur := previous.Cursor, next.Cursor
+		res, err := tx.ExecContext(ctx, `UPDATE native_state SET process=?,after_seq=?,latest_seq=?,to_ns=?,gap=?,gap_at_ns=?
+			WHERE instance_id=? AND since_ns IS ? AND process=? AND after_seq=? AND latest_seq=? AND to_ns IS ? AND gap=? AND gap_at_ns IS ?`,
+			cur.Process, strconv.FormatUint(cur.After, 10), strconv.FormatUint(cur.Latest, 10), dbNanos(cur.To), next.Gap, dbNanos(next.GapAt),
+			b.InstanceID, dbNanos(previous.Since), old.Process, strconv.FormatUint(old.After, 10), strconv.FormatUint(old.Latest, 10),
+			dbNanos(old.To), previous.Gap, dbNanos(previous.GapAt))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return DBErrStaleBatch
+		}
+		return nil
+	})
+}
