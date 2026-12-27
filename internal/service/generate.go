@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"subhub/internal/core"
+	"subhub/internal/identity"
 	"subhub/internal/lines"
 	"subhub/internal/model"
 	"subhub/internal/render"
@@ -193,7 +195,7 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 		return err
 	}
 	for _, d := range cfg.Devices {
-		content, notes, err := s.renderDevice(ctx, cfg, d, set)
+		out, meta, err := s.renderDevice(ctx, cfg, d, set)
 		if err != nil {
 			s.log.Warn("output not updated", "device", d.ID, "reason", err)
 			if err := s.st.OutputFailed(d.ID, err.Error(), s.now()); err != nil {
@@ -201,20 +203,20 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 			}
 			continue
 		}
-		sum := sha256.Sum256(content)
-		if err := s.st.SaveOutput(store.Output{Device: d.ID, Content: content, ETag: hex.EncodeToString(sum[:16]), ConfigVersion: version, At: s.now(), Notes: notes}); err != nil {
+		out.ConfigVersion = version
+		if err := s.st.SaveOutput(out, meta); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.Device, set nodeSet) (content []byte, notes []string, err error) {
+func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.Device, set nodeSet) (out store.Output, meta identity.Output, err error) {
 	_, ir, problems, err := s.build(cfg, d.Layers, set)
 	if err != nil {
-		return nil, nil, err
+		return out, meta, err
 	}
-	notes = append(notes, set.notes...)
+	notes := slices.Clone(set.notes)
 	var blocking []string
 	for _, p := range problems {
 		if text := problemText(cfg, p); p.Blocking {
@@ -224,14 +226,34 @@ func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.De
 		}
 	}
 	if len(blocking) > 0 {
-		return nil, nil, errors.New(strings.Join(blocking, "；"))
+		return out, meta, errors.New(strings.Join(blocking, "；"))
 	}
 	adapter := adapters[d.Format]
 	if adapter == nil {
-		return nil, nil, errors.New("输出格式不支持")
+		return out, meta, errors.New("输出格式不支持")
 	}
-	if content, err = adapter.Render(ir); err != nil {
-		return nil, nil, err
+	unmarked, err := adapter.Render(ir)
+	if err != nil {
+		return out, meta, err
+	}
+	key := sha256.Sum256(unmarked)
+	meta = ir.Identity()
+	meta.Device, meta.DeviceName, meta.ContentKey = d.ID, d.Name, hex.EncodeToString(key[:])
+	previous, err := s.st.IdentityByContent(d.ID, meta.ContentKey)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		var id [16]byte
+		_, _ = rand.Read(id[:])
+		meta.ID = hex.EncodeToString(id[:])
+	case err != nil:
+		return out, meta, err
+	default:
+		meta.ID = previous.ID
+	}
+	ir = ir.WithMarker(meta.ID)
+	content, err := adapter.Render(ir)
+	if err != nil {
+		return out, meta, err
 	}
 
 	// Rules whose data file is missing cannot be checked here, but clients
@@ -240,13 +262,15 @@ func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.De
 	if missing := s.missingGeo(ir); len(missing) > 0 {
 		notes = append(notes, fmt.Sprintf("缺少 GEO 数据文件，%s 规则没有经过校验", strings.Join(missing, "、")))
 		if check, err = adapter.Render(ir.Without(missing...)); err != nil {
-			return nil, nil, err
+			return out, meta, err
 		}
 	}
 	if err := core.Validate(ctx, s.exe, s.geoDir, check); err != nil {
-		return nil, nil, fmt.Errorf("生成的配置没有通过校验：%w", err)
+		return out, meta, fmt.Errorf("生成的配置没有通过校验：%w", err)
 	}
-	return content, notes, nil
+	sum := sha256.Sum256(content)
+	out = store.Output{Device: d.ID, Content: content, ETag: hex.EncodeToString(sum[:16]), At: s.now(), Notes: notes}
+	return out, meta, nil
 }
 
 func problemText(cfg model.Config, p rules.Problem) string {

@@ -3,16 +3,23 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"subhub/internal/core"
 	"subhub/internal/model"
@@ -98,7 +105,7 @@ func setup(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, web: newWeb(t), log: &bytes.Buffer{}, now: time.Unix(1_800_000_000, 0), exe: exe, data: t.TempDir()}
+	e := &env{t: t, web: newWeb(t), log: &bytes.Buffer{}, now: time.Now().Truncate(time.Second), exe: exe, data: t.TempDir()}
 	if e.st, err = store.Open(e.data); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +180,106 @@ func (e *env) ready() {
 	if out := e.output("d1"); out.Error != "" || !strings.Contains(string(out.Content), "DOMAIN-SUFFIX,ai.example,AI") {
 		e.t.Fatalf("setup failed: %q\n%s", out.Error, out.Content)
 	}
+}
+
+func TestOutputIdentity(t *testing.T) {
+	e := setup(t)
+	e.addSource("a")
+	e.addSource("b")
+	cfg := e.config()
+	cfg.Lines[0].Mode = model.ModeFallback
+	cfg.Devices = append(cfg.Devices, model.Device{ID: "d2", Name: "手机", Format: "mihomo", Layers: []string{"mine"}})
+	e.publish(cfg)
+	marker := regexp.MustCompile(`name: subhub-meta-([0-9a-f]{32})\n`)
+	id := func(out store.Output) string {
+		t.Helper()
+		matches := marker.FindAllSubmatch(out.Content, -1)
+		if out.Error != "" || len(matches) != 1 {
+			t.Fatalf("%s: got %d markers; error %q", out.Device, len(matches), out.Error)
+		}
+		sum := sha256.Sum256(out.Content)
+		if out.ETag != hex.EncodeToString(sum[:16]) {
+			t.Fatal("ETag does not describe the marked output")
+		}
+		return string(matches[0][1])
+	}
+	a1 := e.output("d1")
+	first := id(a1)
+	var doc struct {
+		Groups []struct {
+			Name, Type string
+			Hidden     bool
+			Proxies    []string
+		} `yaml:"proxy-groups"`
+		Rules []string
+	}
+	e.ok(yaml.Unmarshal(a1.Content, &doc))
+	g := doc.Groups[len(doc.Groups)-1]
+	if g.Name != "subhub-meta-"+first || g.Type != "select" || !g.Hidden || !slices.Equal(g.Proxies, []string{"DIRECT"}) || strings.Contains(strings.Join(doc.Rules, "\n"), g.Name) {
+		t.Fatalf("unexpected marker: %+v", g)
+	}
+	if first == id(e.output("d2")) {
+		t.Fatal("devices with the same content share a marker")
+	}
+	e.now = e.now.Add(time.Hour)
+	e.ok(e.Regenerate(t.Context()))
+	a2 := e.output("d1")
+	if first != id(a2) || !bytes.Equal(a1.Content, a2.Content) {
+		t.Fatal("rebuilding changed the marker or output")
+	}
+	e.now = e.now.Add(time.Hour)
+	e.web.set("/a", strings.ReplaceAll(proxies("HK 1", "HK 2", "US 1", "US 2"), "nodesecret", "rotatedsecret"))
+	e.ok(e.RefreshSource(t.Context(), "a"))
+	a3 := e.output("d1")
+	latest := id(a3)
+	if latest == first {
+		t.Fatal("a change to node parameters alone must change the marker")
+	}
+	old, err := e.st.Identity(first)
+	e.ok(err)
+	if old.Device != "d1" || old.DeviceName != "路由器" || old.LatestID != latest || !old.LatestGeneratedAt.Equal(a3.At) || !old.GeneratedAt.Equal(a2.At) {
+		t.Fatal("wrong historical identity or latest output")
+	}
+	if byKey, err := e.st.IdentityByContent("d1", old.ContentKey); err != nil || byKey.ID != first {
+		t.Fatalf("cannot find old content: %v", err)
+	}
+	if old.Groups["AI"].Role != "category" || old.Groups["AI · 默认"].Role != "default" || old.Groups["高质量"].Role != "line" || old.Groups["高质量 · 机场 a"].Role != "fallback" || !slices.Equal(old.Groups["AI · 默认"].Members, []string{"高质量"}) {
+		t.Fatalf("lost group roles or edges: %+v", old.Groups)
+	}
+	if n := old.Nodes["A | HK 1"]; n.Source != "a" || n.SourceName != "机场 a" || n.Name != "HK 1" || n.Own {
+		t.Fatalf("lost node source: %+v", n)
+	}
+	if len(old.Rules) != 2 || old.Rules[0].Type != "DomainSuffix" || old.Rules[0].Payload != "ai.example" || old.Rules[0].Proxy != "AI" || old.Rules[1].Type != "Match" || old.Rules[1].Proxy != "Rest" {
+		t.Fatalf("lost ordered rules: %+v", old.Rules)
+	}
+	token, err := e.st.DeviceToken("d1")
+	e.ok(err)
+	data, err := json.Marshal(old)
+	e.ok(err)
+	for _, secret := range []string{token, "linksecret", "nodesecret", "a.example.com", "password", "proxy-groups"} {
+		if bytes.Contains(data, []byte(secret)) {
+			t.Fatal("snapshot contains credentials or config")
+		}
+	}
+	assertUnchanged := func(reason string) {
+		t.Helper()
+		got := e.output("d1")
+		current, err := e.st.Identity(latest)
+		e.ok(err)
+		if !strings.Contains(got.Error, reason) || !bytes.Equal(got.Content, a3.Content) || got.ETag != a3.ETag || current.LatestID != latest || !current.GeneratedAt.Equal(a3.At) {
+			t.Fatalf("failed update changed output or identity; error %q", got.Error)
+		}
+	}
+	e.now = e.now.Add(time.Hour)
+	e.Service.exe = e.data + "/missing-validator"
+	e.web.set("/a", proxies("HK 1", "HK 2", "HK 3"))
+	e.ok(e.RefreshSource(t.Context(), "a"))
+	assertUnchanged("校验")
+	e.Service.exe = e.exe
+	src := e.source("a")
+	src.Prefix = "subhub-meta-conflict"
+	e.ok(e.SaveSource(t.Context(), src))
+	assertUnchanged("subhub-meta-")
 }
 
 func TestFailedRefreshKeepsTheCache(t *testing.T) {
@@ -393,6 +500,7 @@ func TestSaveDraftChecks(t *testing.T) {
 	for name, change := range map[string]func(*model.Config){
 		"same line name": func(c *model.Config) { c.Lines[1].Name = "高质量" },
 		"reserved name":  func(c *model.Config) { c.Lines[1].Name = "DIRECT" },
+		"marker prefix":  func(c *model.Config) { c.Lines[1].Name = "subhub-meta-example" },
 		"bad mode":       func(c *model.Config) { c.Lines[1].Mode = "x" },
 		"bad pattern":    func(c *model.Config) { c.Lines[1].Include = "(" },
 		"bad overlay":    func(c *model.Config) { c.Layers[0].Overlay.Rules = []model.RuleOp{{Op: "add"}} },
@@ -537,6 +645,15 @@ func TestMissingGeodataIsNotedAndKept(t *testing.T) {
 	out := e.output("d1")
 	if out.Error != "" || !strings.Contains(string(out.Content), "GEOIP,CN,CN") || len(out.Notes) == 0 {
 		t.Fatalf("error %q notes %v", out.Error, out.Notes)
+	}
+	match := regexp.MustCompile(`name: subhub-meta-([0-9a-f]{32})\n`).FindSubmatch(out.Content)
+	if match == nil {
+		t.Fatal("missing marker with GEO rules")
+	}
+	snapshot, err := e.st.Identity(string(match[1]))
+	e.ok(err)
+	if len(snapshot.Rules) != 3 || snapshot.Rules[1].Type != "GeoIP" || snapshot.Rules[1].Payload != "cn" {
+		t.Fatalf("snapshot lacks unvalidated GEO rule: %+v", snapshot.Rules)
 	}
 }
 

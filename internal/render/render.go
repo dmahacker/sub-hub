@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"subhub/internal/core"
+	"subhub/internal/identity"
 	"subhub/internal/lines"
 	"subhub/internal/model"
 	"subhub/internal/rules"
@@ -29,6 +30,7 @@ type Input struct {
 // IR is the client independent result handed to an Adapter.
 type IR struct {
 	Proxies []core.Node
+	Nodes   map[string]identity.Node
 	Groups  []Group
 	Rules   []Rule
 	Final   string
@@ -46,6 +48,7 @@ const (
 
 type Group struct {
 	Name, Kind string
+	Role       string
 	Members    []string
 	Hidden     bool
 }
@@ -75,6 +78,8 @@ func CheckName(name string) error {
 		return fmt.Errorf("名称首尾不能有空格")
 	case strings.ContainsAny(name, ",\r\n"):
 		return fmt.Errorf("名称不能包含英文逗号或换行")
+	case strings.HasPrefix(name, identity.MarkerPrefix):
+		return fmt.Errorf("名称不能以保留前缀 %s 开头", identity.MarkerPrefix)
 	case strings.HasSuffix(name, DefaultSuffix):
 		return fmt.Errorf("名称不能以“%s”结尾", strings.TrimSpace(DefaultSuffix))
 	case slices.Contains([]string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL"}, strings.ToUpper(name)):
@@ -165,7 +170,7 @@ func Build(in Input) (IR, []rules.Problem) {
 			}
 			continue
 		}
-		g := Group{Name: l.Name, Kind: KindFastest}
+		g := Group{Name: l.Name, Kind: KindFastest, Role: identity.RoleLine}
 		if l.Mode == model.ModeManual {
 			g.Kind = KindSelect
 		}
@@ -182,7 +187,7 @@ func Build(in Input) (IR, []rules.Problem) {
 				g.Members = append(g.Members, part.Nodes[0])
 				continue
 			}
-			sub := Group{Name: l.Name + " · " + in.SourceNames[part.Source], Kind: KindFastest, Members: part.Nodes, Hidden: true}
+			sub := Group{Name: l.Name + " · " + in.SourceNames[part.Source], Role: identity.RoleFallback, Kind: KindFastest, Members: part.Nodes, Hidden: true}
 			hidden = append(hidden, sub)
 			g.Members = append(g.Members, sub.Name)
 		}
@@ -194,8 +199,8 @@ func Build(in Input) (IR, []rules.Problem) {
 			fail(d.category, "%s", err)
 			continue
 		}
-		def := Group{Name: d.category + DefaultSuffix, Kind: KindSelect, Members: []string{d.target}, Hidden: true}
-		g := Group{Name: d.category, Kind: KindSelect, Members: []string{def.Name}}
+		def := Group{Name: d.category + DefaultSuffix, Role: identity.RoleDefault, Kind: KindSelect, Members: []string{d.target}, Hidden: true}
+		g := Group{Name: d.category, Role: identity.RoleCategory, Kind: KindSelect, Members: []string{def.Name}}
 		if d.target != Reject {
 			for _, l := range in.Lines {
 				if usedLines[l.ID] && l.ID != d.line {
@@ -207,10 +212,13 @@ func Build(in Input) (IR, []rules.Problem) {
 		shown, hidden = append(shown, g), append(hidden, def)
 	}
 	ir.Groups = append(shown, hidden...)
-	ir.Proxies = pickNodes(in, selected)
+	ir.Proxies, ir.Nodes = pickNodes(in, selected)
 
 	names := map[string]bool{}
 	for _, p := range ir.Proxies {
+		if strings.HasPrefix(p.Name, identity.MarkerPrefix) {
+			fail(p.Name, "节点名称不能以保留前缀 %s 开头", identity.MarkerPrefix)
+		}
 		names[p.Name] = true
 	}
 	for _, g := range ir.Groups {
@@ -228,25 +236,31 @@ func Build(in Input) (IR, []rules.Problem) {
 }
 
 // pickNodes returns the selected nodes and the nodes they dial through.
-func pickNodes(in Input, selected map[string]bool) []core.Node {
-	byName := map[string]core.Node{}
-	for _, nodes := range in.Nodes {
+func pickNodes(in Input, selected map[string]bool) ([]core.Node, map[string]identity.Node) {
+	type sourced struct {
+		core.Node
+		source string
+	}
+	byName := map[string]sourced{}
+	for source, nodes := range in.Nodes {
 		for _, n := range nodes {
-			byName[n.Name] = n
+			byName[n.Name] = sourced{n, source}
 		}
 	}
 	var out []core.Node
-	added := map[string]bool{}
+	labels := map[string]identity.Node{}
 	add := func(name string) {
-		for !added[name] {
+		for {
 			n, ok := byName[name]
-			if !ok {
+			if _, added := labels[name]; !ok || added {
 				return
 			}
-			added[name] = true
-			out = append(out, n)
+			labels[name] = identity.Node{Name: lines.Original(name), Source: n.source, SourceName: in.SourceNames[n.source], Own: lines.Own(name)}
+			out = append(out, n.Node)
 			if v := core.MapGet(n.Raw, "dialer-proxy"); v != nil {
 				name = v.Value
+			} else {
+				return
 			}
 		}
 	}
@@ -259,5 +273,5 @@ func pickNodes(in Input, selected map[string]bool) []core.Node {
 			}
 		}
 	}
-	return out
+	return out, labels
 }

@@ -65,6 +65,13 @@ CREATE TABLE IF NOT EXISTS devices (
 	generated_at INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL DEFAULT 0,
 	error TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', fetched_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS output_identities (
+	id TEXT PRIMARY KEY, device TEXT NOT NULL, content_key TEXT NOT NULL,
+	generated_at INTEGER NOT NULL, replaced_at INTEGER, snapshot TEXT NOT NULL,
+	UNIQUE (device, content_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS current_identity ON output_identities(device) WHERE replaced_at IS NULL;
+CREATE INDEX IF NOT EXISTS replaced_identity ON output_identities(replaced_at);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 `
@@ -98,7 +105,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema+pruneIdentities, unix(time.Now().Add(-identityRetention))); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("打开数据库失败：%w", err)
 	}
@@ -589,6 +596,9 @@ func (s *Store) PruneDevices(keep []string) error {
 			return err
 		}
 		for _, id := range gone {
+			if _, err := tx.Exec(`UPDATE output_identities SET replaced_at = unixepoch() WHERE device = ? AND replaced_at IS NULL`, id); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(`DELETE FROM devices WHERE id = ?`, id); err != nil {
 				return err
 			}
@@ -603,18 +613,6 @@ func (s *Store) Output(device string) (Output, error) {
 
 func (s *Store) OutputByToken(token string) (Output, error) {
 	return scanOutput(s.db.QueryRow(`SELECT `+outputColumns+` FROM devices WHERE token = ?`, token))
-}
-
-func (s *Store) SaveOutput(o Output) error {
-	notes, err := json.Marshal(o.Notes)
-	if err != nil {
-		return err
-	}
-	if _, err := s.DeviceToken(o.Device); err != nil {
-		return err
-	}
-	return changed(s.db.Exec(`UPDATE devices SET content = ?, etag = ?, config_version = ?, generated_at = ?, checked_at = ?, error = '', notes = ? WHERE id = ?`,
-		o.Content, o.ETag, o.ConfigVersion, unix(o.At), unix(o.At), string(notes), o.Device))
 }
 
 // OutputFailed records a failure and leaves the published content alone.

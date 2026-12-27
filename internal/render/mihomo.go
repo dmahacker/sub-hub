@@ -2,8 +2,12 @@ package render
 
 import (
 	"bytes"
+	"net/netip"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"subhub/internal/identity"
 )
 
 // Mihomo writes a config with proxies, proxy-groups and rules only. DNS, TUN
@@ -58,4 +62,40 @@ func (Mihomo) Render(ir IR) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), enc.Close()
+}
+
+// WithMarker appends a hidden selector without changing any existing choice.
+func (ir IR) WithMarker(id string) IR {
+	ir.Groups = append(ir.Groups, Group{Name: identity.MarkerPrefix + id, Kind: KindSelect, Members: []string{Direct}, Hidden: true})
+	return ir
+}
+
+var groupTypes = map[string]string{KindSelect: "Selector", KindFastest: "URLTest", KindFallback: "Fallback"}
+
+var ruleTypes = map[string]string{
+	"DOMAIN": "Domain", "DOMAIN-SUFFIX": "DomainSuffix", "DOMAIN-KEYWORD": "DomainKeyword", "DOMAIN-REGEX": "DomainRegex",
+	"IP-CIDR": "IPCIDR", "IP-CIDR6": "IPCIDR", "SRC-IP-CIDR": "SrcIPCIDR", "IP-ASN": "IPASN",
+	"DST-PORT": "DstPort", "SRC-PORT": "SrcPort", "GEOIP": "GeoIP", "GEOSITE": "GeoSite", "PROCESS-NAME": "ProcessName",
+}
+
+// Identity projects the unmarked IR onto the controller's observable fields.
+// For example /rules doesn't distinguish IP-CIDR6 or expose no-resolve.
+func (ir IR) Identity() identity.Output {
+	out := identity.Output{Nodes: ir.Nodes, Groups: make(map[string]identity.Group, len(ir.Groups)), Rules: make([]identity.Rule, 0, len(ir.Rules)+1)}
+	for _, g := range ir.Groups {
+		out.Groups[g.Name] = identity.Group{Role: g.Role, Type: groupTypes[g.Kind], Members: g.Members, Hidden: g.Hidden}
+	}
+	for _, r := range ir.Rules {
+		payload := r.Value
+		switch r.Type {
+		case "GEOIP":
+			payload = strings.ToLower(payload)
+		case "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR":
+			prefix, _ := netip.ParsePrefix(payload) // checked by rules.ParseRule
+			payload = prefix.String()
+		}
+		out.Rules = append(out.Rules, identity.Rule{Type: ruleTypes[r.Type], Payload: payload, Proxy: r.Group})
+	}
+	out.Rules = append(out.Rules, identity.Rule{Type: "Match", Proxy: ir.Final})
+	return out
 }

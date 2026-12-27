@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"subhub/internal/identity"
 	"subhub/internal/model"
 )
 
@@ -202,7 +203,7 @@ func TestOutputsAndTokens(t *testing.T) {
 	if out, err := s.OutputByToken(token); err != nil || out.Content != nil {
 		t.Fatalf("%+v %v", out, err)
 	}
-	if err := s.SaveOutput(Output{Device: "d1", Content: []byte("good"), ETag: "e", ConfigVersion: 3, At: now}); err != nil {
+	if err := s.SaveOutput(Output{Device: "d1", Content: []byte("good"), ETag: "e", ConfigVersion: 3, At: now}, identity.Output{Device: "d1", ID: "id", ContentKey: "key"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.OutputFailed("d1", "线路没有节点", now); err != nil {
@@ -221,6 +222,88 @@ func TestOutputsAndTokens(t *testing.T) {
 	}
 	if _, err := s.OutputByToken(fresh); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removed device still served: %v", err)
+	}
+}
+
+func TestOutputIdentity(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	// A legacy database has cached content and no identity table.
+	token := must[string](t)(s.DeviceToken("d"))
+	if _, err := s.db.Exec(`UPDATE devices SET content = 'legacy'; DROP TABLE output_identities`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s = open(t, dir)
+	if got := must[Output](t)(s.OutputByToken(token)); string(got.Content) != "legacy" {
+		t.Fatal("lost cached legacy output")
+	}
+	if _, err := s.IdentityByContent("d", "legacy"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("invented an identity for legacy content")
+	}
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	save := func(device, id string, at time.Time) {
+		t.Helper()
+		err := s.SaveOutput(Output{Device: device, Content: []byte(id), At: at}, identity.Output{Device: device, ID: id, ContentKey: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("other", "current", now.Add(-100*day))
+	save("d", "expired", now.Add(-90*day))
+	save("d", "old", now.Add(-40*day))
+	if _, err := s.Identity("expired"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired marker matched before physical cleanup: %v", err)
+	}
+	if _, err := s.IdentityByContent("d", "expired"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired marker reused: %v", err)
+	}
+	save("d", "new", now.Add(-34*day))
+	save("d", "new", now)
+	if got := must[identity.Output](t)(s.Identity("old")); got.LatestID != "new" || !got.LatestGeneratedAt.Equal(now) {
+		t.Fatal("retention must start at replacement, not generation")
+	}
+	if got := must[identity.Output](t)(s.Identity("current")); got.ID != got.LatestID {
+		t.Fatal("expired an old current output")
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM output_identities WHERE id = 'expired'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("retained %d expired snapshots: %v", n, err)
+	}
+	if err := s.SaveOutput(Output{Device: "d", Content: []byte("bad"), At: now}, identity.Output{ID: "current", Device: "d", ContentKey: "bad"}); err == nil {
+		t.Fatal("reused a marker belonging to another device")
+	}
+	if got := must[identity.Output](t)(s.Identity("current")); got.Device != "other" || got.LatestID != got.ID {
+		t.Fatal("marker collision changed the other device")
+	}
+	// Force a failure inside the transaction, after updating the cached bytes.
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_snapshot BEFORE INSERT ON output_identities BEGIN SELECT RAISE(ABORT, 'failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveOutput(Output{Device: "d", Content: []byte("bad"), At: now}, identity.Output{ID: "bad", Device: "d", ContentKey: "bad"}); err == nil {
+		t.Fatal("expected snapshot failure")
+	}
+	if got := must[Output](t)(s.OutputByToken(token)); string(got.Content) != "new" {
+		t.Fatal("failed transaction changed cached bytes")
+	}
+	if got := must[identity.Output](t)(s.Identity("new")); got.LatestID != "new" {
+		t.Fatal("failed transaction changed current marker")
+	}
+	if err := s.PruneDevices([]string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := must[identity.Output](t)(s.Identity("new")); got.LatestID != "" {
+		t.Fatal("pruned device still has a current output")
+	}
+	// Expired rows must also be removed if the service was stopped for weeks.
+	if _, err := s.db.Exec(`UPDATE output_identities SET replaced_at = ? WHERE device = 'd'`, now.Add(-36*day).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s = open(t, dir)
+	if err := s.db.QueryRow(`SELECT count(*) FROM output_identities`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("expected just the current snapshot after reopening: %d, %v", n, err)
 	}
 }
 
