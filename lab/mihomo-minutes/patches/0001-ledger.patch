@@ -1,0 +1,553 @@
+From cc6bb5683578ffe3f95e48ea85eb2a50898c1299 Mon Sep 17 00:00:00 2001
+From: Minute Stats Lab <minute-stats@example.invalid>
+Date: Sun, 27 Dec 2026 17:29:32 +0800
+Subject: [PATCH] feat: bound and seal native minute counters
+
+---
+ tunnel/statistic/minutes.go      | 315 +++++++++++++++++++++++++++++++
+ tunnel/statistic/minutes_test.go | 214 +++++++++++++++++++++
+ 2 files changed, 529 insertions(+)
+ create mode 100644 tunnel/statistic/minutes.go
+ create mode 100644 tunnel/statistic/minutes_test.go
+
+diff --git a/tunnel/statistic/minutes.go b/tunnel/statistic/minutes.go
+new file mode 100644
+index 0000000..51c54f5
+--- /dev/null
++++ b/tunnel/statistic/minutes.go
+@@ -0,0 +1,315 @@
++package statistic
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"hash/maphash"
++	"os"
++	"sort"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/metacubex/mihomo/common/utils"
++)
++
++const (
++	minuteHistory = 10
++	minuteGroups  = 1024
++	minuteShards  = 16
++	// Reserve eight bytes of the dimension key for observed (uint64).
++	minuteLabelBytes = 1024 - 8
++)
++
++var DefaultLedger *Ledger
++
++func init() {
++	if os.Getenv("MIHOMO_MINUTE_STATS") == "1" {
++		DefaultLedger = NewLedger(time.Now)
++	}
++}
++
++type Page struct {
++	Version  int      `json:"version"`
++	Process  string   `json:"process"`
++	Earliest uint64   `json:"earliest"`
++	Latest   uint64   `json:"latest"`
++	Gap      string   `json:"gap"`
++	More     bool     `json:"more"`
++	Minutes  []Minute `json:"minutes"`
++}
++
++type Minute struct {
++	Seq       uint64      `json:"seq"`
++	From      time.Time   `json:"from"`
++	To        time.Time   `json:"to"`
++	CoveredMs int64       `json:"coveredMs"`
++	Gap       string      `json:"gap"`
++	Upload    int64       `json:"upload"`
++	Download  int64       `json:"download"`
++	Rows      []MinuteRow `json:"rows"`
++}
++
++type MinuteRow struct {
++	Labels   json.RawMessage `json:"labels"`
++	Observed uint64          `json:"observed"`
++	Reason   string          `json:"reason"`
++	Upload   int64           `json:"upload"`
++	Download int64           `json:"download"`
++}
++
++type minuteKey struct {
++	labels   string
++	observed uint64
++}
++
++type minuteBytes struct{ up, down int64 }
++
++func (b *minuteBytes) add(up, down int64) {
++	b.up += up
++	b.down += down
++}
++
++type minuteShard struct {
++	sync.Mutex
++	rows     map[minuteKey]*minuteBytes
++	overflow minuteBytes
++	unsafe   minuteBytes
++}
++
++type minuteBucket struct {
++	start  minuteTime
++	end    time.Time
++	gap    string
++	groups atomic.Uint32
++	shards [minuteShards]minuteShard
++}
++
++// Each key belongs to one shard. Reserve space only while holding that shard's
++// lock, so a full bucket still accepts increments to every existing key.
++func (b *minuteBucket) add(seed maphash.Seed, key minuteKey, up, down int64) {
++	var index uint64
++	if len(key.labels) <= minuteLabelBytes {
++		index = (maphash.String(seed, key.labels) ^ key.observed) % minuteShards
++	}
++	s := &b.shards[index]
++	s.Lock()
++	defer s.Unlock()
++	switch {
++	case key.labels == "":
++		s.unsafe.add(up, down)
++	case len(key.labels) > minuteLabelBytes:
++		s.overflow.add(up, down)
++	default:
++		if row := s.rows[key]; row != nil {
++			row.add(up, down)
++			return
++		}
++		for {
++			n := b.groups.Load()
++			if n >= minuteGroups {
++				s.overflow.add(up, down)
++				return
++			}
++			if b.groups.CompareAndSwap(n, n+1) {
++				break
++			}
++		}
++		if s.rows == nil {
++			s.rows = make(map[minuteKey]*minuteBytes)
++		}
++		key.labels = strings.Clone(key.labels)
++		s.rows[key] = &minuteBytes{up, down}
++	}
++}
++
++type minuteTime struct {
++	wall    time.Time // UTC, without Go's monotonic reading
++	elapsed time.Duration
++}
++
++// Ledger holds one mutable bucket and a ring of sealed, immutable buckets.
++// Rotation takes the write lock, draining all writers before publication. It
++// only swaps pointers; scanning groups and sorting rows are reader work.
++type Ledger struct {
++	process string
++	now     func() minuteTime
++	seed    maphash.Seed
++	mu      sync.RWMutex
++	current *minuteBucket
++	latest  uint64
++	history [minuteHistory]*minuteBucket
++}
++
++func NewLedger(now func() time.Time) *Ledger {
++	base := now()
++	return newLedger(func() minuteTime {
++		t := now()
++		return minuteTime{wall: t.UTC(), elapsed: t.Sub(base)}
++	})
++}
++
++func newLedger(now func() minuteTime) *Ledger {
++	return &Ledger{
++		process: utils.NewUUIDV4().String(),
++		now:     now,
++		seed:    maphash.MakeSeed(),
++		current: &minuteBucket{start: now()},
++	}
++}
++
++func (b *minuteBucket) boundary() time.Time {
++	return b.start.wall.Truncate(time.Minute).Add(time.Minute)
++}
++
++func (b *minuteBucket) clockJump(now minuteTime) bool {
++	// Allow for skew between the wall and monotonic samples in time.Now.
++	drift := now.wall.Sub(b.start.wall) - (now.elapsed - b.start.elapsed)
++	return now.wall.Before(b.start.wall) || drift.Abs() > time.Millisecond
++}
++
++func (l *Ledger) seal(end time.Time) {
++	l.current.end = end
++	l.history[l.latest%minuteHistory] = l.current
++	l.latest++
++}
++
++func (l *Ledger) rotate(now minuteTime) {
++	b := l.current
++	boundary := b.boundary()
++	if b.clockJump(now) {
++		// End the old fragment on its own timeline. Do not invent empty
++		// minutes across a discontinuity or discard already counted bytes.
++		end := b.start.wall.Add(now.elapsed - b.start.elapsed)
++		if end.Before(b.start.wall) {
++			end = b.start.wall
++		} else if end.After(boundary) {
++			end = boundary
++		}
++		b.gap = "clock"
++		l.seal(end)
++		l.current = &minuteBucket{start: now, gap: "clock"}
++		return
++	}
++	if now.wall.Before(boundary) {
++		return
++	}
++	// Count whole UTC boundaries without saturating time.Duration for long idle gaps.
++	complete := (now.wall.Unix()-boundary.Unix())/60 + 1
++	if skip := complete - minuteHistory; skip > 0 {
++		l.latest += uint64(skip)
++		boundary = now.wall.Truncate(time.Minute).Add(-(minuteHistory - 1) * time.Minute)
++		l.current = &minuteBucket{start: minuteTime{wall: boundary.Add(-time.Minute)}}
++	}
++	for !now.wall.Before(boundary) {
++		l.seal(boundary)
++		l.current = &minuteBucket{start: minuteTime{
++			wall:    boundary,
++			elapsed: now.elapsed - now.wall.Sub(boundary),
++		}}
++		boundary = boundary.Add(time.Minute)
++	}
++}
++
++// Add accepts immutable, prevalidated JSON objects; an empty string means
++// unsafe dimensions. No parsing or encoding is done on the counting path.
++func (l *Ledger) Add(labels string, observed uint64, up, down int64) {
++	if up == 0 && down == 0 {
++		return
++	}
++	key := minuteKey{labels, observed}
++	l.mu.RLock()
++	now := l.now()
++	if now.wall.Before(l.current.boundary()) && !l.current.clockJump(now) {
++		l.current.add(l.seed, key, up, down)
++		l.mu.RUnlock()
++		return
++	}
++	l.mu.RUnlock()
++	l.mu.Lock()
++	// Re-sample: another caller may have already rotated the bucket.
++	l.rotate(l.now())
++	l.current.add(l.seed, key, up, down)
++	l.mu.Unlock()
++}
++
++func (b *minuteBucket) snapshot(seq uint64) Minute {
++	m := Minute{
++		Seq: seq, From: b.start.wall, To: b.end, Gap: b.gap,
++		CoveredMs: b.end.Sub(b.start.wall).Milliseconds(),
++		Rows:      make([]MinuteRow, 0, b.groups.Load()+2),
++	}
++	appendRow := func(labels string, observed uint64, reason string, n minuteBytes) {
++		m.Upload += n.up
++		m.Download += n.down
++		m.Rows = append(m.Rows, MinuteRow{json.RawMessage(labels), observed, reason, n.up, n.down})
++	}
++	var unsafe, overflow minuteBytes
++	for i := range b.shards {
++		s := &b.shards[i]
++		for k, n := range s.rows {
++			appendRow(k.labels, k.observed, "", *n)
++		}
++		unsafe.add(s.unsafe.up, s.unsafe.down)
++		overflow.add(s.overflow.up, s.overflow.down)
++	}
++	sort.Slice(m.Rows, func(i, j int) bool {
++		a, b := &m.Rows[i], &m.Rows[j]
++		if a.Observed != b.Observed {
++			return a.Observed < b.Observed
++		}
++		return bytes.Compare(a.Labels, b.Labels) < 0
++	})
++	if overflow != (minuteBytes{}) {
++		appendRow("{}", 0, "overflow", overflow)
++	}
++	if unsafe != (minuteBytes{}) {
++		appendRow("{}", 0, "unsafe", unsafe)
++	}
++	return m
++}
++
++func (l *Ledger) Page(process string, after uint64) (Page, error) {
++	l.mu.Lock()
++	l.rotate(l.now())
++	p := Page{Version: 1, Process: l.process, Latest: l.latest, Minutes: make([]Minute, 0, 2)}
++	if p.Latest > minuteHistory {
++		p.Earliest = p.Latest - minuteHistory + 1
++	} else if p.Latest != 0 {
++		p.Earliest = 1
++	}
++	if process != "" && process != p.Process {
++		p.Gap = "restart"
++		after = 0
++	} else if after > p.Latest {
++		l.mu.Unlock()
++		return Page{}, errors.New("future minute cursor")
++	}
++	if after+1 < p.Earliest {
++		if process == p.Process {
++			p.Gap = "expired"
++		}
++		after = p.Earliest - 1
++	}
++	var buckets [2]*minuteBucket
++	for i := range buckets {
++		if after+uint64(i) < p.Latest {
++			buckets[i] = l.history[(after+uint64(i))%minuteHistory]
++		}
++	}
++	l.mu.Unlock()
++	for _, b := range buckets {
++		if b == nil {
++			break
++		}
++		after++
++		p.Minutes = append(p.Minutes, b.snapshot(after))
++		if p.Gap == "" && b.gap != "" {
++			p.Gap = b.gap
++		}
++	}
++	p.More = after < p.Latest
++	return p, nil
++}
+diff --git a/tunnel/statistic/minutes_test.go b/tunnel/statistic/minutes_test.go
+new file mode 100644
+index 0000000..e9c302c
+--- /dev/null
++++ b/tunnel/statistic/minutes_test.go
+@@ -0,0 +1,214 @@
++package statistic
++
++import (
++	"fmt"
++	"os"
++	"reflect"
++	"runtime"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++const minuteLabels = `{"origin":1,"host":"example.test"}`
++
++func minutePage(t *testing.T, l *Ledger, process string, after uint64) Page {
++	t.Helper()
++	p, err := l.Page(process, after)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return p
++}
++
++func TestMinuteSeal(t *testing.T) {
++	if (DefaultLedger != nil) != (os.Getenv("MIHOMO_MINUTE_STATS") == "1") {
++		t.Fatal("ledger must be opt-in")
++	}
++	start := time.Date(2026, 1, 1, 0, 0, 59, 0, time.FixedZone("offset", 3600))
++	now := start
++	l := NewLedger(func() time.Time { return now })
++	l.Add(minuteLabels, 1, 3, 0)
++	empty := minutePage(t, l, "", 0)
++	if empty.Version != 1 || empty.Process == "" || empty.Earliest != 0 || empty.Latest != 0 || empty.Minutes == nil || len(empty.Minutes) != 0 {
++		t.Fatalf("unsealed: %+v", empty)
++	}
++	now = now.Add(time.Second)
++	l.Add(minuteLabels, 1, 5, 0)
++	first := minutePage(t, l, "", 0)
++	if first.Earliest != 1 || first.Latest != 1 || first.More || first.Gap != "" || len(first.Minutes) != 1 {
++		t.Fatalf("first: %+v", first)
++	}
++	m := first.Minutes[0]
++	if m.Seq != 1 || m.From != start.UTC() || m.To != now.UTC() || m.CoveredMs != 1000 || m.Upload != 3 || len(m.Rows) != 1 || m.Rows[0].Upload != 3 || string(m.Rows[0].Labels) != minuteLabels {
++		t.Fatalf("minute: %+v", m)
++	}
++	replay := minutePage(t, l, first.Process, 0)
++	if !reflect.DeepEqual(first, replay) {
++		t.Fatal("replay differs")
++	}
++	replay.Minutes[0].Rows[0].Labels[0] = 'x'
++	replay.Minutes[0].Rows[0].Upload = 99
++	now = now.Add(2 * time.Minute)
++	p := minutePage(t, l, "", 0)
++	if !p.More || p.Latest != 3 || len(p.Minutes) != 2 || !reflect.DeepEqual(p.Minutes[0], m) || m.Upload != 3 || p.Minutes[1].Upload != 5 {
++		t.Fatalf("first page: %+v", p)
++	}
++	p = minutePage(t, l, first.Process, 2)
++	if p.More || len(p.Minutes) != 1 || p.Minutes[0].Seq != 3 || p.Minutes[0].CoveredMs != 60000 || p.Minutes[0].Rows == nil || len(p.Minutes[0].Rows) != 0 {
++		t.Fatalf("empty minute: %+v", p)
++	}
++	if _, err := l.Page(first.Process, 4); err == nil {
++		t.Fatal("accepted future cursor")
++	}
++	restarted := NewLedger(func() time.Time { return now })
++	if p := minutePage(t, restarted, first.Process, 4); p.Gap != "restart" || p.Process == first.Process || p.Latest != 0 {
++		t.Fatalf("restart: %+v", p)
++	}
++}
++
++func TestMinuteLimits(t *testing.T) {
++	start := time.Unix(0, 0)
++	now := start
++	l := NewLedger(func() time.Time { return now })
++	// The same labels with different observed generations are distinct keys.
++	for i := uint64(1); i <= 1025; i++ {
++		l.Add(minuteLabels, i, 1, 2)
++	}
++	l.Add(minuteLabels, 1, 3, 4)
++	l.Add("", 33, 7, 8)
++	l.Add("", 44, 1, 2)
++	now = now.Add(time.Minute)
++	p := minutePage(t, l, "", 0)
++	m := p.Minutes[0]
++	if len(m.Rows) != 1026 || m.Upload != 1036 || m.Download != 2064 {
++		t.Fatalf("rows=%d up=%d down=%d", len(m.Rows), m.Upload, m.Download)
++	}
++	seen := make(map[uint64]bool)
++	for _, r := range m.Rows {
++		switch r.Reason {
++		case "":
++			if string(r.Labels) != minuteLabels || r.Observed == 0 || r.Observed > 1024 || seen[r.Observed] || (r.Observed == 1 && (r.Upload != 4 || r.Download != 6)) {
++				t.Fatalf("ordinary row: %+v", r)
++			}
++			seen[r.Observed] = true
++		case "overflow", "unsafe":
++			if string(r.Labels) != "{}" || r.Observed != 0 || (r.Reason == "overflow" && (r.Upload != 1 || r.Download != 2)) || (r.Reason == "unsafe" && (r.Upload != 8 || r.Download != 10)) {
++				t.Fatalf("unattributed row: %+v", r)
++			}
++		default:
++			t.Fatalf("unexpected reason %q", r.Reason)
++		}
++	}
++	if len(seen) != 1024 {
++		t.Fatal("did not admit exactly 1024 groups")
++	}
++	label := func(size int) string { return `{"x":"` + strings.Repeat("x", size-8) + `"}` }
++	l.Add(label(1016), 1, 1, 0)
++	l.Add(label(1017), 1, 2, 0)
++	l.Add(label(1025), 1, 4, 0)
++	now = now.Add(time.Minute)
++	m = minutePage(t, l, p.Process, 1).Minutes[0]
++	if len(m.Rows) != 2 || m.Upload != 7 || len(m.Rows[0].Labels) != 1016 || m.Rows[1].Reason != "overflow" || m.Rows[1].Upload != 6 {
++		t.Fatalf("key limits: %+v", m)
++	}
++	now = start.Add(11 * time.Minute)
++	p = minutePage(t, l, p.Process, 0)
++	if p.Gap != "expired" || p.Earliest != 2 || p.Latest != 11 || p.Minutes[0].Seq != 2 || p.Minutes[1].Upload != 0 || !p.More {
++		t.Fatalf("expiry: %+v", p)
++	}
++	now = start.Add(10000000 * time.Minute)
++	p = minutePage(t, l, p.Process, 11)
++	if p.Earliest != 9999991 || p.Latest != 10000000 || p.Gap != "expired" || p.Minutes[0].From != now.UTC().Add(-10*time.Minute) {
++		t.Fatalf("long idle: %+v", p)
++	}
++}
++
++func TestMinuteClockJump(t *testing.T) {
++	start := time.Unix(10, 0).UTC()
++	now := minuteTime{wall: start}
++	l := newLedger(func() minuteTime { return now })
++	l.Add(minuteLabels, 1, 3, 1)
++	now = minuteTime{wall: start.Add(time.Hour), elapsed: 2 * time.Second}
++	l.Add(minuteLabels, 1, 5, 2)
++	p := minutePage(t, l, "", 0)
++	if p.Gap != "clock" || p.Latest != 1 || p.Minutes[0].Gap != "clock" || p.Minutes[0].Upload != 3 || p.Minutes[0].CoveredMs != 2000 || p.Minutes[0].To != start.Add(2*time.Second) {
++		t.Fatalf("jump forward: %+v", p)
++	}
++	now = minuteTime{wall: start.Add(-time.Hour), elapsed: 5 * time.Second}
++	p = minutePage(t, l, p.Process, 1)
++	if p.Gap != "clock" || p.Latest != 2 || p.Minutes[0].Gap != "clock" || p.Minutes[0].Upload != 5 || p.Minutes[0].CoveredMs != 3000 || p.Minutes[0].From != start.Add(time.Hour) {
++		t.Fatalf("rollback: %+v", p)
++	}
++	l.Add(minuteLabels, 1, 7, 3)
++	now.wall = now.wall.Add(110 * time.Second)
++	now.elapsed += 110 * time.Second
++	p = minutePage(t, l, "other", 100)
++	if p.Gap != "restart" || p.Minutes[0].Gap != "clock" || p.Minutes[0].Seq != 1 {
++		t.Fatalf("restart masked clock: %+v", p)
++	}
++	p = minutePage(t, l, p.Process, 2)
++	if p.Gap != "clock" || p.Latest != 4 || p.Minutes[0].CoveredMs != 50000 || p.Minutes[0].Upload != 7 || p.Minutes[0].Gap != "clock" || p.Minutes[1].Gap != "" {
++		t.Fatalf("resumed: %+v", p)
++	}
++}
++
++func TestMinuteConcurrent(t *testing.T) {
++	var tick atomic.Int64
++	l := NewLedger(func() time.Time { return time.Unix(tick.Load()*60, 0) })
++	const writers, iterations = 16, 2000
++	var wg sync.WaitGroup
++	start := make(chan struct{})
++	for i := 0; i < writers; i++ {
++		wg.Add(1)
++		go func(id int) {
++			defer wg.Done()
++			<-start
++			for j := 0; j < iterations; j++ {
++				l.Add(fmt.Sprintf(`{"origin":%d}`, j%100), uint64(id), 1, 2)
++			}
++		}(i)
++	}
++	close(start)
++	for i := 0; i < 8; i++ {
++		runtime.Gosched()
++		tick.Add(1)
++		p := minutePage(t, l, "", 0)
++		if p.Latest != uint64(i+1) {
++			t.Fatalf("latest=%d", p.Latest)
++		}
++	}
++	wg.Wait()
++	tick.Add(1)
++	var up, down int64
++	var after uint64
++	var process string
++	for {
++		p := minutePage(t, l, process, after)
++		if p.Gap != "" {
++			t.Fatalf("unexpected gap: %s", p.Gap)
++		}
++		for _, m := range p.Minutes {
++			var rowUp, rowDown int64
++			for _, r := range m.Rows {
++				rowUp += r.Upload
++				rowDown += r.Download
++			}
++			if m.Seq != after+1 || len(m.Rows) > 1025 || rowUp != m.Upload || rowDown != m.Download {
++				t.Fatalf("bad seal at %d", m.Seq)
++			}
++			up += m.Upload
++			down += m.Download
++			after = m.Seq
++		}
++		if !p.More {
++			break
++		}
++		process = p.Process
++	}
++	if after != 9 || up != writers*iterations || down != 2*writers*iterations {
++		t.Fatalf("after=%d up=%d down=%d", after, up, down)
++	}
++}
