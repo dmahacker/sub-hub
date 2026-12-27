@@ -140,6 +140,7 @@ func TestNativeStoreActivation(t *testing.T) {
 	b := Batch{InstanceID: in.ID, Generation: active.Generation, Sequence: 1}
 	next := prev
 	next.Cursor = nativeCursor{Process: "p", After: 1, Latest: 2, To: start.Add(time.Minute).UTC()}
+	next.Gap, next.GapAt = "clock", next.Cursor.To
 	if err := db.CommitNative(ctx, b, prev, next); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,8 @@ func TestNativeStoreActivation(t *testing.T) {
 	}
 	start = time.Now()
 	restarted := dbMust[Instance](t)(db.UpdateInstance(ctx, in.ID, "renamed", true, nil))
-	if got := state(); got.Since.Before(start) || got != (nativeState{Since: got.Since}) || restarted.Generation <= disabled.Generation {
+	want := nativeCursor{Process: "p", After: 2, Latest: 2}
+	if got := state(); got.Since.Before(start) || got.Since.After(time.Now()) || got != (nativeState{Since: got.Since, Cursor: want}) || restarted.Generation <= disabled.Generation {
 		t.Fatalf("reactivation: %+v, %+v", got, restarted)
 	}
 }
@@ -216,13 +218,27 @@ func TestNativeStoreClearDelete(t *testing.T) {
 	in := dbMust[Instance](t)(db.CreateInstanceMode(ctx, "home", "ws://home:1", "key", true, ModeNative))
 	prev := dbMust[nativeState](t)(db.NativeState(ctx, in.ID))
 	next := prev
-	next.Cursor = nativeCursor{Process: "p", After: 1, Latest: 1, To: prev.Since.Add(time.Minute)}
-	next.Gap, next.GapAt = "clock", prev.Since
+	// After a controller clock rollback, even an already stored minute can
+	// start after the local clear time. The page also advertised a later seal.
+	from := prev.Since.Truncate(time.Minute).Add(time.Hour)
+	to := from.Add(time.Minute)
+	next.Cursor = nativeCursor{Process: "p", After: 1, Latest: 2, To: to}
+	next.Gap, next.GapAt = "clock", from
 	b := Batch{InstanceID: in.ID, Generation: in.Generation, Sequence: 1,
-		Coverage: []CoverageSpan{{From: prev.Since, To: next.Cursor.To}}}
+		Coverage: []CoverageSpan{{From: from, To: to}},
+		Rows:     []BucketRow{{Minute: from, Observed: Segment{ID: "s", From: from, To: to}, Upload: 7}}}
 	if err := db.CommitNative(ctx, b, prev, next); err != nil {
 		t.Fatal(err)
 	}
+	dbMust[sql.Result](t)(db.db.Exec(`CREATE TRIGGER fail BEFORE DELETE ON coverage BEGIN SELECT RAISE(FAIL,'storage failure'); END`))
+	if err := db.Clear(ctx, in.ID); err == nil {
+		t.Fatal("expected failure clearing coverage")
+	}
+	dbMust[sql.Result](t)(db.db.Exec(`DROP TRIGGER fail`))
+	if got := dbMust[nativeState](t)(db.NativeState(ctx, in.ID)); got != next {
+		t.Fatalf("failed clear changed checkpoint: %+v", got)
+	}
+	dbCheck(t, db, 7, `SELECT sum(upload) FROM buckets`)
 	start := time.Now()
 	if err := db.Clear(ctx, in.ID); err != nil {
 		t.Fatal(err)
@@ -232,7 +248,8 @@ func TestNativeStoreClearDelete(t *testing.T) {
 	}
 	db = openTestDB(t, dir)
 	cleared := dbMust[nativeState](t)(db.NativeState(ctx, in.ID))
-	if cleared.Since.Before(start) || cleared != (nativeState{Since: cleared.Since}) {
+	want := nativeCursor{Process: "p", After: 2, Latest: 2}
+	if cleared.Since.Before(start) || cleared.Since.After(time.Now()) || cleared != (nativeState{Since: cleared.Since, Cursor: want}) {
 		t.Fatalf("clear did not persist: %+v", cleared)
 	}
 	if err := db.CommitNative(ctx, b, cleared, cleared); !errors.Is(err, DBErrStaleBatch) {
@@ -243,6 +260,7 @@ func TestNativeStoreClearDelete(t *testing.T) {
 		t.Fatalf("old activation: %v", err)
 	}
 	dbCheck(t, db, 0, `SELECT count(*) FROM coverage`)
+	dbCheck(t, db, 0, `SELECT count(*) FROM buckets`)
 	dbCheck(t, db, 1, `SELECT sequence=0 AND last_commit_ns IS NULL FROM instances`)
 	if err := db.DeleteInstance(ctx, in.ID); err != nil {
 		t.Fatal(err)

@@ -19,7 +19,11 @@ func dbResetNative(ctx context.Context, tx *sql.Tx, id string, start bool) error
 	if start {
 		since = time.Now()
 	}
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO native_state(instance_id,since_ns) VALUES(?,?)`, id, dbNanos(since))
+	// After a clock rollback, Since alone can admit old buckets. On clear or
+	// reactivation, skip all known seals, including those not yet paged in.
+	_, err := tx.ExecContext(ctx, `INSERT INTO native_state(instance_id,since_ns) VALUES(?,?)
+		ON CONFLICT(instance_id) DO UPDATE SET since_ns=excluded.since_ns,
+		after_seq=latest_seq,to_ns=NULL,gap='',gap_at_ns=NULL`, id, dbNanos(since))
 	return err
 }
 
