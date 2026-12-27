@@ -1,0 +1,675 @@
+From b5b90b3d645d5eb6bb95232d5150ba10e7b6cf96 Mon Sep 17 00:00:00 2001
+From: Minute Stats Lab <minute-stats@example.invalid>
+Date: Sun, 27 Dec 2026 18:40:21 +0800
+Subject: [PATCH] feat: distinguish route origin from observation epoch
+
+---
+ hub/executor/executor.go              |   6 +
+ tunnel/statistic/minute_epoch.go      | 184 +++++++++++++++
+ tunnel/statistic/minute_epoch_test.go | 322 ++++++++++++++++++++++++++
+ tunnel/statistic/tracker.go           |  23 +-
+ tunnel/tunnel.go                      |   6 +-
+ 5 files changed, 535 insertions(+), 6 deletions(-)
+ create mode 100644 tunnel/statistic/minute_epoch.go
+ create mode 100644 tunnel/statistic/minute_epoch_test.go
+
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 3091f83..e9ead5f 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -41,6 +41,7 @@ import (
+ 	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/ntp/ntp"
+ 	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
+ )
+ 
+ var mux sync.Mutex
+@@ -85,6 +86,7 @@ func ParseWithBytes(buf []byte) (*config.Config, error) {
+ func ApplyConfig(cfg *config.Config, force bool) {
+ 	mux.Lock()
+ 	defer mux.Unlock()
++	statistic.BeginMinuteConfig()
+ 	log.SetLevel(cfg.General.LogLevel)
+ 
+ 	tunnel.OnSuspend()
+@@ -121,6 +123,10 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 	updateUpdater(cfg)
+ 
+ 	resolver.ResetConnection()
++	statistic.FinishMinuteConfig(cfg.Proxies, func(a C.ProxyAdapter) bool {
++		s, ok := a.(*outboundgroup.Selector)
++		return ok && s.Hidden
++	})
+ }
+ 
+ func initInnerTcp() {
+diff --git a/tunnel/statistic/minute_epoch.go b/tunnel/statistic/minute_epoch.go
+new file mode 100644
+index 0000000..350170d
+--- /dev/null
++++ b/tunnel/statistic/minute_epoch.go
+@@ -0,0 +1,184 @@
++package statistic
++
++import (
++	"regexp"
++	"strings"
++	"sync"
++	"sync/atomic"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++)
++
++const (
++	minuteMarkerPrefix = "subhub-meta-"
++	minuteMaxNames     = 4096
++	minuteMaxEdges     = 8192
++)
++
++// sub-hub generates 16 random bytes, encoded as lowercase hex. A marker
++// is a lookup hint only, not proof that the subscription was unmodified.
++var minuteMarkerID = regexp.MustCompile(`^[0-9a-f]{32}$`)
++
++type minuteAdapter struct {
++	id   uint16
++	kind C.AdapterType
++}
++
++type minuteEdge struct{ group, member uint16 }
++
++type minuteEvidence struct {
++	marker   string
++	adapters map[string]minuteAdapter
++	edges    map[minuteEdge]struct{}
++}
++
++// ApplyConfig serializes writers. Decisions take only the number across a
++// dial, never a reference to an old graph. Byte updates need no graph lock.
++var minuteConfig struct {
++	sync.RWMutex
++	current  atomic.Uint64
++	next     uint64
++	evidence minuteEvidence
++}
++
++func MinuteEpoch() uint64 { return minuteConfig.current.Load() }
++
++func BeginMinuteConfig() {
++	if DefaultLedger == nil {
++		return
++	}
++	minuteConfig.Lock()
++	minuteConfig.current.Store(0)
++	minuteConfig.evidence = minuteEvidence{}
++	minuteConfig.Unlock()
++}
++
++// FinishMinuteConfig is called only on successful completion, not deferred.
++// Only executor can inspect the concrete selector without an import cycle.
++func FinishMinuteConfig(proxies map[string]C.Proxy, hiddenSelector func(C.ProxyAdapter) bool) {
++	if DefaultLedger == nil {
++		return
++	}
++	evidence := collectMinuteEvidence(proxies, hiddenSelector)
++	minuteConfig.Lock()
++	minuteConfig.evidence = evidence
++	minuteConfig.next++
++	minuteConfig.current.Store(minuteConfig.next)
++	minuteConfig.Unlock()
++}
++
++type minuteGroup interface {
++	Providers() []P.ProxyProvider
++	Proxies() []C.Proxy
++}
++
++func collectMinuteEvidence(proxies map[string]C.Proxy, hiddenSelector func(C.ProxyAdapter) bool) minuteEvidence {
++	if len(proxies) > minuteMaxNames {
++		return minuteEvidence{}
++	}
++	e := minuteEvidence{adapters: make(map[string]minuteAdapter, len(proxies)), edges: make(map[minuteEdge]struct{})}
++	markers := 0
++	for name, p := range proxies {
++		if strings.HasPrefix(name, minuteMarkerPrefix) {
++			markers++
++		}
++		if p == nil || !minuteChainName(name) || p.Name() != name {
++			continue
++		}
++		if info := p.ProxyInfo(); info.ProviderName != "" || info.DialerProxy != "" {
++			continue
++		}
++		e.adapters[strings.Clone(name)] = minuteAdapter{uint16(len(e.adapters) + 1), p.Type()}
++	}
++	remaining := minuteMaxEdges
++	for name, parent := range e.adapters {
++		switch parent.kind {
++		case C.Selector, C.URLTest, C.Fallback, C.LoadBalance:
++		default:
++			continue
++		}
++		a := proxies[name].Adapter()
++		g, ok := a.(minuteGroup)
++		if !ok {
++			continue
++		}
++		// Only an explicit proxies list uses one immutable Compatible
++		// provider. Never inspect or trust a dynamic or mixed group.
++		providers := g.Providers()
++		if len(providers) != 1 || providers[0].VehicleType() != P.Compatible {
++			continue
++		}
++		count := providers[0].Count()
++		if count > remaining {
++			return minuteEvidence{}
++		}
++		remaining -= count
++		members := g.Proxies() // effective list after group exclusions, without Touch
++		if len(members) > count {
++			continue
++		}
++		for _, member := range members {
++			if member == nil {
++				continue
++			}
++			child, ok := e.adapters[member.Name()]
++			if !ok || proxies[member.Name()] != member {
++				continue
++			}
++			e.edges[minuteEdge{parent.id, child.id}] = struct{}{}
++			if id, prefixed := strings.CutPrefix(name, minuteMarkerPrefix); prefixed && markers == 1 &&
++				minuteMarkerID.MatchString(id) && parent.kind == C.Selector && hiddenSelector(a) &&
++				count == 1 && member.Name() == "DIRECT" && child.kind == C.Direct {
++				e.marker = id
++			}
++		}
++	}
++	return e
++}
++
++func (d *minuteDimensions) attachEpoch(decision uint64, providers C.Chain) {
++	// A provider node can shadow even DIRECT, and a provider may have
++	// an empty name. For grouped routes require the static edges below.
++	if len(d.Chain) > 1 || len(providers) > 1 || len(providers) == 1 && providers[0] != "" {
++		d.TerminalType = ""
++	}
++	if decision == 0 || len(d.Chain) == 0 || len(providers) != len(d.Chain) {
++		return
++	}
++	for _, provider := range providers {
++		if provider != "" {
++			return
++		}
++	}
++	minuteConfig.RLock()
++	defer minuteConfig.RUnlock()
++	if MinuteEpoch() != decision {
++		return
++	}
++	e := &minuteConfig.evidence
++	terminal, ok := e.adapters[d.Chain[0]]
++	if !ok {
++		return
++	}
++	switch terminal.kind {
++	case C.Direct, C.Shadowsocks, C.ShadowsocksR, C.Snell, C.Socks5, C.Http, C.Vmess, C.Vless,
++		C.Trojan, C.Hysteria, C.Hysteria2, C.WireGuard, C.Tuic, C.Ssh, C.Mieru, C.AnyTLS, C.Sudoku:
++	default:
++		return
++	}
++	child := terminal
++	var types []string
++	for _, name := range d.Chain[1:] {
++		parent := e.adapters[name]
++		if _, ok := e.edges[minuteEdge{parent.id, child.id}]; !ok {
++			return
++		}
++		types = append(types, parent.kind.String())
++		child = parent
++	}
++	d.TerminalType = terminal.kind.String()
++	if e.marker != "" {
++		d.Origin, d.Marker, d.GroupTypes = decision, e.marker, types
++	}
++}
+diff --git a/tunnel/statistic/minute_epoch_test.go b/tunnel/statistic/minute_epoch_test.go
+new file mode 100644
+index 0000000..c23feb1
+--- /dev/null
++++ b/tunnel/statistic/minute_epoch_test.go
+@@ -0,0 +1,322 @@
++package statistic
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/netip"
++	"reflect"
++	"sync"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++)
++
++const (
++	epochMarkerA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
++	epochMarkerB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
++)
++
++type epochProxy struct {
++	C.Proxy
++	name    string
++	kind    C.AdapterType
++	info    C.ProxyInfo
++	hidden  bool
++	members []C.Proxy
++	dynamic bool
++}
++
++func (p *epochProxy) Name() string            { return p.name }
++func (p *epochProxy) Type() C.AdapterType     { return p.kind }
++func (p *epochProxy) ProxyInfo() C.ProxyInfo  { return p.info }
++func (p *epochProxy) Adapter() C.ProxyAdapter { return p }
++func (p *epochProxy) Proxies() []C.Proxy      { return p.members }
++func (p *epochProxy) Providers() []P.ProxyProvider {
++	return []P.ProxyProvider{epochProvider{proxy: p}}
++}
++
++type epochProvider struct {
++	P.ProxyProvider
++	proxy *epochProxy
++}
++
++func (p epochProvider) Count() int { return len(p.proxy.members) }
++func (p epochProvider) VehicleType() P.VehicleType {
++	if p.proxy.dynamic {
++		return P.HTTP
++	}
++	return P.Compatible
++}
++
++func epochHidden(a C.ProxyAdapter) bool { return a.(*epochProxy).hidden }
++func epochConfig(id string, kind C.AdapterType) map[string]C.Proxy {
++	direct := &epochProxy{name: "DIRECT", kind: C.Direct}
++	node := &epochProxy{name: "node", kind: kind}
++	inner := &epochProxy{name: "inner", kind: C.URLTest, members: []C.Proxy{node}}
++	outer := &epochProxy{name: "outer", kind: C.Selector, members: []C.Proxy{inner}}
++	proxies := map[string]C.Proxy{"DIRECT": direct, "node": node, "inner": inner, "outer": outer}
++	for _, name := range []string{"ProbeTCP", "ProbeUDP"} {
++		proxies[name] = &epochProxy{name: name, kind: C.Selector, members: []C.Proxy{direct}}
++	}
++	if id != "" {
++		name := "subhub-meta-" + id
++		proxies[name] = &epochProxy{name: name, kind: C.Selector, members: []C.Proxy{direct}, hidden: true}
++	}
++	return proxies
++}
++
++func loadEpoch(proxies map[string]C.Proxy) uint64 {
++	BeginMinuteConfig()
++	FinishMinuteConfig(proxies, epochHidden)
++	return MinuteEpoch()
++}
++
++type epochTCP struct {
++	*minuteTCP
++	providers C.Chain
++}
++
++func (c epochTCP) ProviderChains() C.Chain { return c.providers }
++
++type epochUDP struct{ *minuteUDP }
++
++func (epochUDP) Chains() C.Chain         { return C.Chain{"DIRECT", "ProbeUDP"} }
++func (epochUDP) ProviderChains() C.Chain { return C.Chain{"", ""} }
++
++func TestMinuteEpochABA(t *testing.T) {
++	seal := minuteTrackerClock(t)
++	t.Cleanup(BeginMinuteConfig)
++	m := new(Manager)
++	metadata := func() *C.Metadata { return &C.Metadata{SrcIP: netip.MustParseAddr("127.0.0.1")} }
++	open := func(n int64) *tcpTracker {
++		c := epochTCP{&minuteTCP{chain: C.Chain{"DIRECT", "ProbeTCP"}}, C.Chain{"", ""}}
++		return NewTCPTrackerAt(c, m, metadata(), minuteRule{kind: C.Network, payload: "TCP"}, n, 0, true, MinuteEpoch())
++	}
++	a1 := loadEpoch(epochConfig(epochMarkerA, C.Vmess))
++	old := open(11)
++	BeginMinuteConfig()
++	if MinuteEpoch() != 0 {
++		t.Fatal("incomplete reload is stable")
++	}
++	_, _ = old.Read(make([]byte, 5))
++	FinishMinuteConfig(epochConfig(epochMarkerB, C.Trojan), epochHidden)
++	b := MinuteEpoch()
++	_, _ = old.Write(make([]byte, 7))
++	_ = open(19).Close()
++	_ = NewUDPTrackerAt(epochUDP{&minuteUDP{}}, m, metadata(), minuteRule{kind: C.Network, payload: "UDP"}, 29, 31, true, b).Close()
++	a2 := loadEpoch(epochConfig(epochMarkerA, C.Vmess))
++	_ = open(37).Close()
++	_ = old.Close()
++	if a1 == 0 || b == 0 || a2 == 0 || a1 == b || b == a2 || a1 == a2 {
++		t.Fatal(a1, b, a2)
++	}
++	type evidence struct {
++		origin, observed uint64
++		marker, group    string
++		down             int64
++	}
++	want := map[int64]evidence{
++		11: {a1, a1, epochMarkerA, "ProbeTCP", 0},
++		0:  {a1, 0, epochMarkerA, "ProbeTCP", 5},
++		7:  {a1, b, epochMarkerA, "ProbeTCP", 0},
++		19: {b, b, epochMarkerB, "ProbeTCP", 0},
++		29: {b, b, epochMarkerB, "ProbeUDP", 31},
++		37: {a2, a2, epochMarkerA, "ProbeTCP", 0},
++	}
++	for _, r := range seal().Rows {
++		var d minuteDimensions
++		w, ok := want[r.Upload]
++		if !ok || r.Reason != "" || json.Unmarshal(r.Labels, &d) != nil || r.Observed != w.observed || r.Download != w.down ||
++			d.SourceIP != "127.0.0.1" || d.Rule != "NETWORK" || d.Origin != w.origin || d.Marker != w.marker ||
++			d.TerminalType != "Direct" || !reflect.DeepEqual(d.Chain, []string{"DIRECT", w.group}) || !reflect.DeepEqual(d.GroupTypes, []string{"Selector"}) {
++			t.Fatalf("row %+v %s, want %+v", r, r.Labels, w)
++		}
++		delete(want, r.Upload)
++	}
++	if len(want) != 0 {
++		t.Fatalf("missing %+v", want)
++	}
++}
++
++func TestMinuteEpochUncertain(t *testing.T) {
++	seal := minuteTrackerClock(t)
++	t.Cleanup(BeginMinuteConfig)
++	m := new(Manager)
++	chain := C.Chain{"node", "inner", "outer"}
++	open := func(decision uint64, providers C.Chain, up int64) *tcpTracker {
++		return NewTCPTrackerAt(epochTCP{&minuteTCP{chain: chain}, providers}, m, &C.Metadata{}, nil, up, 0, true, decision)
++	}
++	static := C.Chain{"", "", ""}
++	cfg := epochConfig(epochMarkerA, C.Vmess)
++	first := loadEpoch(cfg)
++	cfg["node"].(*epochProxy).kind = C.Socks5 // proof must be a copy
++	old := open(first, static, 1)
++	BeginMinuteConfig()
++	during := MinuteEpoch()
++	FinishMinuteConfig(epochConfig(epochMarkerA, C.Trojan), epochHidden)
++	second := MinuteEpoch()
++	_ = open(first, static, 2).Close()
++	_ = open(during, static, 3).Close()
++	_ = open(second, static, 4).Close()
++	_ = open(second, C.Chain{"provider", "", ""}, 5).Close()
++	_ = open(second, nil, 6).Close()
++	_, _ = old.Write(make([]byte, 7))
++	_ = old.Close()
++	if first == 0 || second == 0 || first == second {
++		t.Fatal(first, second)
++	}
++	rows := seal().Rows
++	if len(rows) != 4 {
++		t.Fatalf("rows: %+v", rows)
++	}
++	for _, r := range rows {
++		var d minuteDimensions
++		if r.Reason != "" || json.Unmarshal(r.Labels, &d) != nil {
++			t.Fatal(r)
++		}
++		origin, observed, terminal := first, second, "Vmess"
++		switch r.Upload {
++		case 1:
++			observed = first
++		case 7:
++		case 4:
++			origin, terminal = second, "Trojan"
++		case 16: // crossed reload, started during reload, dynamic or missing provider evidence
++			if d.Origin != 0 || d.Marker != "" || d.TerminalType != "" || d.GroupTypes != nil || r.Observed != second {
++				t.Fatal(r, d)
++			}
++			continue
++		default:
++			t.Fatal(r, d)
++		}
++		if d.Origin != origin || r.Observed != observed || d.TerminalType != terminal || d.Marker != epochMarkerA || !reflect.DeepEqual(d.GroupTypes, []string{"URLTest", "Selector"}) {
++			t.Fatal(r, d)
++		}
++	}
++
++	for _, tc := range []struct {
++		name, terminal string
++		change         func(map[string]C.Proxy)
++	}{
++		{"missing", "Vmess", func(p map[string]C.Proxy) { delete(p, "subhub-meta-"+epochMarkerA) }},
++		{"visible", "Vmess", func(p map[string]C.Proxy) { p["subhub-meta-"+epochMarkerA].(*epochProxy).hidden = false }},
++		{"wrong-type", "Vmess", func(p map[string]C.Proxy) { p["subhub-meta-"+epochMarkerA].(*epochProxy).kind = C.URLTest }},
++		{"wrong-id", "Vmess", func(p map[string]C.Proxy) {
++			rename := "subhub-meta-" + epochMarkerA + "0"
++			marker := p["subhub-meta-"+epochMarkerA].(*epochProxy)
++			delete(p, marker.name)
++			marker.name, p[rename] = rename, marker
++		}},
++		{"wrong-member", "Vmess", func(p map[string]C.Proxy) {
++			p["subhub-meta-"+epochMarkerA].(*epochProxy).members = []C.Proxy{p["node"]}
++		}},
++		{"ambiguous", "Vmess", func(p map[string]C.Proxy) {
++			name := "subhub-meta-" + epochMarkerB
++			p[name] = epochConfig(epochMarkerB, C.Vmess)[name]
++		}},
++		{"malformed", "Vmess", func(p map[string]C.Proxy) {
++			old := "subhub-meta-" + epochMarkerA
++			name := "subhub-meta-private?token"
++			p[name] = p[old]
++			p[name].(*epochProxy).name = name
++			delete(p, old)
++		}},
++		{"dynamic-marker", "Vmess", func(p map[string]C.Proxy) { p["subhub-meta-"+epochMarkerA].(*epochProxy).dynamic = true }},
++		{"dynamic-group", "", func(p map[string]C.Proxy) { p["inner"].(*epochProxy).dynamic = true }},
++		{"dynamic-node", "", func(p map[string]C.Proxy) { p["node"].(*epochProxy).info.ProviderName = "external" }},
++		{"dialer-proxy", "", func(p map[string]C.Proxy) { p["node"].(*epochProxy).info.DialerProxy = "external" }},
++		{"broken-edge", "", func(p map[string]C.Proxy) { p["outer"].(*epochProxy).members = []C.Proxy{p["node"]} }},
++		{"same-name", "", func(p map[string]C.Proxy) {
++			p["inner"].(*epochProxy).members = []C.Proxy{&epochProxy{name: "node", kind: C.Trojan}}
++		}},
++		{"names-limit", "", func(p map[string]C.Proxy) {
++			for i := 0; i < 4097; i++ {
++				name := fmt.Sprint(i)
++				p[name] = &epochProxy{name: name, kind: C.Vmess}
++			}
++		}},
++		{"edges-limit", "", func(p map[string]C.Proxy) { p["inner"].(*epochProxy).members = make([]C.Proxy, 8193) }},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			seal := minuteTrackerClock(t)
++			cfg := epochConfig(epochMarkerA, C.Vmess)
++			tc.change(cfg)
++			epoch := loadEpoch(cfg)
++			_ = open(epoch, static, 1).Close()
++			rows := seal().Rows
++			var d minuteDimensions
++			if len(rows) != 1 || rows[0].Reason != "" || json.Unmarshal(rows[0].Labels, &d) != nil || d.Marker != "" || d.Origin != 0 || d.GroupTypes != nil || d.TerminalType != tc.terminal || epoch == 0 || rows[0].Observed != epoch {
++				t.Fatalf("rows=%+v labels=%+v", rows, d)
++			}
++		})
++	}
++}
++
++func TestMinuteEpochDynamicDirect(t *testing.T) {
++	seal := minuteTrackerClock(t)
++	t.Cleanup(BeginMinuteConfig)
++	cfg := epochConfig(epochMarkerA, C.Vmess)
++	cfg["ProbeTCP"].(*epochProxy).dynamic = true
++	cfg["bad?group"] = &epochProxy{name: "bad?group", kind: C.Selector, dynamic: true}
++	decision := loadEpoch(cfg)
++	// Provider names can be empty; the group itself is not verifiably static.
++	for _, group := range []string{"ProbeTCP", "bad?group"} {
++		for _, provider := range []string{"", "provider"} {
++			c := epochTCP{&minuteTCP{chain: C.Chain{"DIRECT", group}}, C.Chain{provider, ""}}
++			_ = NewTCPTrackerAt(c, new(Manager), &C.Metadata{}, nil, 1, 0, true, decision).Close()
++		}
++	}
++	minute := seal()
++	if minute.Upload != 4 || len(minute.Rows) != 2 {
++		t.Fatal(minute)
++	}
++	var unsafe int64
++	for _, row := range minute.Rows {
++		if row.Reason == "unsafe" {
++			unsafe += row.Upload
++			continue
++		}
++		var d minuteDimensions
++		if row.Reason != "" || json.Unmarshal(row.Labels, &d) != nil || d.Origin != 0 || d.Marker != "" || d.TerminalType != "" || d.GroupTypes != nil {
++			t.Fatalf("labels=%+v", d)
++		}
++	}
++	if unsafe != 2 {
++		t.Fatal(unsafe)
++	}
++}
++
++func TestMinuteEpochConcurrent(t *testing.T) {
++	seal := minuteTrackerClock(t)
++	t.Cleanup(BeginMinuteConfig)
++	m := new(Manager)
++	markers := map[uint64]string{}
++	const n = 50
++	var wg sync.WaitGroup
++	wg.Add(1)
++	go func() {
++		defer wg.Done()
++		for i := 0; i < n; i++ {
++			id := []string{epochMarkerA, epochMarkerB}[i%2]
++			markers[loadEpoch(epochConfig(id, C.Vmess))] = id
++		}
++	}()
++	for i := 0; i < n; i++ {
++		c := epochTCP{&minuteTCP{chain: C.Chain{"DIRECT", "ProbeTCP"}}, C.Chain{"", ""}}
++		conn := NewTCPTrackerAt(c, m, &C.Metadata{}, nil, 1, 0, true, MinuteEpoch())
++		_, _ = conn.Write(make([]byte, 7))
++		_ = conn.Close()
++	}
++	wg.Wait()
++	minute := seal()
++	if minute.Upload != 8*n {
++		t.Fatal(minute.Upload)
++	}
++	for _, r := range minute.Rows {
++		var d minuteDimensions
++		if r.Reason != "" || json.Unmarshal(r.Labels, &d) != nil || d.Marker != markers[d.Origin] || (r.Observed != 0 && markers[r.Observed] == "") {
++			t.Fatal(r, d)
++		}
++	}
++}
+diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
+index 5c45702..fdfac3a 100644
+--- a/tunnel/statistic/tracker.go
++++ b/tunnel/statistic/tracker.go
+@@ -44,11 +44,17 @@ type minuteDimensions struct {
+ 	RulePayload  string   `json:"rulePayload"`
+ 	Chain        []string `json:"chain"`
+ 	TerminalType string   `json:"terminalType"`
++	// GroupTypes[i] certifies chain[i+1]'s type and membership of chain[i].
++	GroupTypes []string `json:"groupTypes,omitempty"`
+ }
+ 
+-func (h *minuteHandle) init(info *TrackerInfo) {
++func (h *minuteHandle) init(info *TrackerInfo, decision uint64) {
+ 	if DefaultLedger != nil {
+ 		if d, safe := trackerDimensions(info); safe {
++			d.attachEpoch(decision, info.ProviderChain)
++			if len(info.Chain) != 0 && len(d.Chain) == 0 && d.TerminalType == "" {
++				return // rejected chain without independent DIRECT evidence
++			}
+ 			h.bind(d)
+ 		}
+ 	}
+@@ -56,7 +62,7 @@ func (h *minuteHandle) init(info *TrackerInfo) {
+ 
+ func (h *minuteHandle) add(up, down int64) {
+ 	if DefaultLedger != nil {
+-		DefaultLedger.Add(h.key(), 0, up, down)
++		DefaultLedger.Add(h.key(), MinuteEpoch(), up, down)
+ 	}
+ }
+ 
+@@ -152,6 +158,10 @@ func (tt *tcpTracker) Upstream() any {
+ }
+ 
+ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool) *tcpTracker {
++	return NewTCPTrackerAt(conn, manager, metadata, rule, uploadTotal, downloadTotal, pushToManager, 0)
++}
++
++func NewTCPTrackerAt(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool, decision uint64) *tcpTracker {
+ 	metadata.RemoteDst = conn.RemoteDestination()
+ 
+ 	t := &tcpTracker{
+@@ -176,7 +186,7 @@ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.R
+ 	}
+ 
+ 	if pushToManager {
+-		t.minute.init(t.TrackerInfo)
++		t.minute.init(t.TrackerInfo, decision)
+ 		if uploadTotal > 0 {
+ 			manager.PushUploaded(uploadTotal)
+ 			t.minute.add(uploadTotal, 0)
+@@ -252,6 +262,11 @@ func (ut *udpTracker) Upstream() any {
+ }
+ 
+ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool) *udpTracker {
++	return NewUDPTrackerAt(conn, manager, metadata, rule, uploadTotal, downloadTotal, pushToManager, 0)
++}
++
++// NewUDPTrackerAt attributes traffic to the tracker, not each datagram's destination.
++func NewUDPTrackerAt(conn C.PacketConn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool, decision uint64) *udpTracker {
+ 	metadata.RemoteDst = conn.RemoteDestination()
+ 
+ 	ut := &udpTracker{
+@@ -276,7 +291,7 @@ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, ru
+ 	}
+ 
+ 	if pushToManager {
+-		ut.minute.init(ut.TrackerInfo)
++		ut.minute.init(ut.TrackerInfo, decision)
+ 		if uploadTotal > 0 {
+ 			manager.PushUploaded(uploadTotal)
+ 			ut.minute.add(uploadTotal, 0)
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index dbd2bd5..633ff42 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -451,6 +451,7 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 
+ 			_ = preHandleMetadata(metadata) // error was pre-checked
+ 
++			decision := statistic.MinuteEpoch()
+ 			proxy, rule, err := resolveMetadata(metadata)
+ 			if err != nil {
+ 				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
+@@ -470,7 +471,7 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 			}
+ 			logMetadata(metadata, rule, rawPc)
+ 
+-			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
++			pc := statistic.NewUDPTrackerAt(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true, decision)
+ 
+ 			sender.AddMapping(originMetadata, dialMetadata)
+ 			oAddrPort := dialMetadata.AddrPort()
+@@ -545,6 +546,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 		}()
+ 	}
+ 
++	decision := statistic.MinuteEpoch()
+ 	proxy, rule, err := resolveMetadata(metadata)
+ 	if err != nil {
+ 		log.Warnln("[Metadata] parse failed: %s", err.Error())
+@@ -605,7 +607,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 	}
+ 	logMetadata(metadata, rule, remoteConn)
+ 
+-	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
++	remoteConn = statistic.NewTCPTrackerAt(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true, decision)
+ 	defer func(remoteConn C.Conn) {
+ 		_ = remoteConn.Close()
+ 	}(remoteConn)
