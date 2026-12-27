@@ -45,7 +45,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_probe
 python3 probe.py verify --binary "$OUT/patched"
 ```
 
-`verify` 在二进制旁新建临时目录，以随机密钥、`MIHOMO_MINUTE_STATS=1` 和合成配置启动子进程。控制器、静态 TCP/UDP 隧道及目标都在 `127.0.0.1`，不启用 TUN、DNS、订阅或地理数据更新。`/version` 可用后还要等到零载荷 TCP 连接被目标接受，再取基线。正常退出或校验抛错时回收子进程并删除临时目录。运行不会连接现有控制器。
+`verify` 在二进制旁新建临时目录，以随机密钥、`MIHOMO_MINUTE_STATS=1` 和合成配置启动子进程。控制器、静态 TCP/UDP 隧道及目标都在 `127.0.0.1`，不启用 TUN、DNS、订阅或地理数据更新。`/version` 匹配后还要等到零载荷 TCP 连接被目标接受，再取基线。只有拒绝连接时重试；若目标 accept 超时则中止，以免迟到的连接错配下一个客户端。正常退出或校验抛错时回收子进程并删除临时目录。运行不会连接现有控制器。
 
 读取器使用控制器的 Bearer 鉴权。首次 `GET /traffic/minutes` 不带参数；后续使用 `?process=<进程 ID>&after=<最后已收序号>`（空窗为 0）。每页最多 2 个完整封账桶、4 MiB；`more=true` 时继续取页。按 `(process, seq)` 去重，验证 UTC 覆盖、顺序、同进程 `latest` 不回退及每桶的分方向行和，再一次性接收整页。坏页或 HTTP 错误不推进该页断点。`restart`、`expired`、`clock` 标示缺口，不填假零。单测使用模拟响应覆盖三分钟离线（2+1 页）、过窗、重启、跳钟和重放；这些不是实机故障注入，断点也不持久化。
 
@@ -69,3 +69,42 @@ python3 probe.py verify --binary "$OUT/patched"
 ```json
 {"minuteRequests": 3, "gaps": [], "epochs": {"A1": 1, "B": 2, "A2": 3}, "upload": 146, "download": 172, "groups": [5, 1]}
 ```
+
+## 串行对照与判定
+
+仍在 `lab/mihomo-minutes`，Linux 需要 `/proc`、Go 1.23.12 工具链缓存和足够的 CPU、文件描述符。负载很高，请在隔离的本地测试机上单独运行，预留约 25 分钟，不与测试、构建或别的基准并行：
+
+```bash
+python3 probe.py bench --original "$OUT/original" --patched "$OUT/patched"
+```
+
+- 按 `original → snapshot → patched`、`snapshot → patched → original`、`patched → original → snapshot` 串行，逐轮新起进程。每轮相同的 32 条双向 TCP 长连接，持续写 122 秒，覆盖至少一个完整 UTC 分钟。开始前若当前分钟已过 45 秒，等到下一分钟，给尾量封账留余地。
+- 临时编译标准库助手 `load.go`（离线、独立 Go 模块），只继承预先配对的回环套接字，不自行拨号。每方向反复写 256 KiB，独立读取至 EOF，逐流核对实际读写字节且非零。Python 只做控制和核账。无采样、每 2 秒快照、每 60 秒分钟接口分别在负载期读 0、61、3 次，后两组均在第 1 秒首次读取。每次快照必须包含 32 条双向都有字节的连接。
+- 逐轮输出 JSON。`seconds` 包含排空时间；`MiBps` 是实际读到的双向字节之和除以 2²⁰ 和秒数。`cpuSeconds` 是发起负载前至助手退出后 Mihomo 的 `/proc/PID/stat` 用户态与内核态 CPU 时间增量；`peakKiB` 为当时该进程自启动以来的 `VmHWM`。`bodyBytes` 只计负载期 GET 的 HTTP 响应正文，不含请求行、头部、传输帧、启动与静止核账。
+- 停流后额外查一次全局累计，补丁组在第 181 秒再按游标封尾；这些不计入上述指标。仅在实际读取量与新进程全局累计逐方向相等、补丁分钟无缺口/无溢出且总数与归属检查通过后记录 `correct=true`。任一异常中止，不拿残缺样本判通过。
+- `withinLimits` **只判定本次对照**：每组至少 3 个正确样本，补丁吞吐中位数 ≥ 无采样原版的 95%，且两组最大峰值 RSS 之差 ≤ 32 MiB，否则返回非零。还须单独验证 `verify`、定向 race 和下述高基数结果。任意项缺失或超标均停止在本地；具体测量、限制和结论见 [results.md](results.md)。
+
+## 定向 race 与高基数保留窗
+
+从 sub-hub 工作树根目录执行。为便于加 overlay，另开一个固定版本的临时上游 clone，**不要修改** `replay.sh` 的清理逻辑。下列 `-vet=off` 仅针对 overlay：Go 1.23 的 vet 不能打开上游树中实际不存在的虚拟文件。
+
+```bash
+set -e
+W="$PWD/.superpowers/sdd/2026-12-27-mihomo-minute-stats"
+LAB="$PWD/lab/mihomo-minutes"
+SRC=$(mktemp -d "$W/test.XXXXXXXX")
+git clone --depth 1 --branch v1.19.19 https://github.com/MetaCubeX/mihomo.git "$SRC/core"
+(
+  cd "$SRC/core"
+  test "$(git rev-parse HEAD)" = 11000dccd77625ce31a54ccbeb053a539c5a5631
+  for patch in "$LAB"/patches/*.patch; do git apply --check "$patch"; git apply "$patch"; done
+  export GOTOOLCHAIN=go1.23.12 GOEXPERIMENT='' GOWORK=off
+  go test -race -tags with_gvisor ./tunnel/statistic ./hub/route ./tunnel ./hub/executor -run TestMinute -count=1
+  MIHOMO_MINUTE_STATS=1 go test -race -tags with_gvisor ./tunnel/statistic ./hub/route -run TestMinute -count=1
+  python3 -c 'import json,sys; print(json.dumps({"Replace":{"tunnel/statistic/retention_test.go":sys.argv[1]}}))' \
+    "$LAB/retention_test.go" > ../overlay.json
+  go test -vet=off -overlay ../overlay.json -tags with_gvisor,minute_lab ./tunnel/statistic -run '^TestMinuteRetentionLoad$' -v -count=1
+)
+```
+
+`retention_test.go` 只通过 overlay 进入上游测试，不进入任一内核二进制。可控钟连续写 101 分钟，每分钟 4,096 个互不复用的 1,016 B JSON 键，逐分钟检查 1,024 个普通组和单个 `overflow` 的方向计数。每 10 个已封账分钟、当前桶也压满时，记录一次强制 GC 后的活堆与测试进程 RSS；结合多窗数值观察是否继续随窗口增长，不能拿低基数回环的 RSS 替代。

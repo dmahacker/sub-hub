@@ -3,17 +3,20 @@
 import argparse
 import calendar
 import json
+import math
+import os
 import re
 import secrets
 import socket
 import subprocess
 import tempfile
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
 from datetime import datetime
 from http.client import HTTPConnection
 from pathlib import Path
+from statistics import median
 from urllib.parse import urlencode
 
 MINUTE_NS = 60_000_000_000
@@ -179,6 +182,7 @@ class Controller:
     def __init__(self, port, secret):
         self.port = port
         self.headers = {"Authorization": "Bearer " + secret, "Content-Type": "application/json"}
+        self.body_bytes = 0
 
     def __call__(self, path, payload=None):
         # No inherited proxy, redirects, or controller diagnostics in errors.
@@ -193,6 +197,7 @@ class Controller:
                 if payload is None:
                     body = response.read(MAX_BODY + 1)
                     require(len(body) <= MAX_BODY and not response.length, "invalid controller body size")
+                    self.body_bytes += len(body)
                     return json.loads(body)
 
 
@@ -324,12 +329,13 @@ def wait_for_tunnel(address, server):
         try:
             with tcp_pair(address, server):
                 return
-        except (ConnectionRefusedError, TimeoutError):
+        except ConnectionRefusedError:  # A late accept after a timeout could pair with the next client.
             time.sleep(0.05)
     raise ValueError("tunnel startup timeout")
 
 
-def verify(binary):
+@contextmanager
+def mihomo(binary, patched):
     binary = binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as home, \
             listener(socket.SOCK_STREAM) as tcp, listener(socket.SOCK_DGRAM) as udp:
@@ -346,23 +352,22 @@ def verify(binary):
             path.write_text(a, encoding="utf-8")
         controller = Controller(port, secret)
         with subprocess.Popen([binary, "-d", home, "-f", path], cwd=home,
-                              env={"HOME": home, "MIHOMO_MINUTE_STATS": "1"},
+                              env={"HOME": home, "MIHOMO_MINUTE_STATS": "1" if patched else "0"},
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL) as child:
             try:
                 for _ in range(100):
                     require(child.poll() is None, "Mihomo exited during startup")
                     try:
-                        controller("/version")
+                        version = (controller("/version") or {}).get("version")
                         break
                     except ConnectionRefusedError:
                         time.sleep(0.05)
                 else:
                     raise ValueError("controller startup timeout")
-                tcp.settimeout(0.2)
+                require(version == "v1.19.19" + ("-minute-stats" if patched else ""), "unexpected version")
                 wait_for_tunnel(tcp_addr, tcp)
-                tcp.settimeout(5)
-                return exercise(controller, tcp, udp, tcp_addr, udp_addr, a, b)
+                yield child, controller, tcp, udp, tcp_addr, udp_addr, a, b
             finally:
                 child.terminate()
                 try:
@@ -372,9 +377,155 @@ def verify(binary):
                     child.wait()
 
 
+def verify(binary):
+    with mihomo(binary, True) as (_, *fixture):
+        return exercise(*fixture)
+
+
+MODES = ("original", "snapshot", "patched")
+
+
+def schedule():
+    for i in range(len(MODES)):
+        yield from MODES[i:] + MODES[:i]
+
+
+def require_complete_minute(minutes):
+    require(any(m["coveredMs"] == 60000 and min(m["upload"], m["download"]) > 0 for m in minutes),
+            "no complete active minute")
+
+
+def check_delivery(after, actual, reader):
+    # A fresh process, with no payload before the load starts.
+    require(tuple(uint(after[k]) for k in ("uploadTotal", "downloadTotal")) == actual and min(actual) > 0,
+            "received and global bytes disagree")
+    if reader is None:
+        return
+    require(not reader.gaps and reader.totals() == actual, "sealed and received bytes disagree")
+    active = [m for m in reader.minutes.values() if m["upload"] or m["download"]]
+    require_complete_minute(active)
+    for minute in active:
+        require(len(minute["rows"]) == 1, "unexpected benchmark groups")
+        row = minute["rows"][0]
+        labels = row["labels"]
+        require(not row["reason"] and labels["marker"] == MARKER_A and labels["sourceIP"] == LOOPBACK
+                and labels["origin"] == row["observed"] != 0 and labels["chain"] == ["DIRECT", "ProbeTCP"]
+                and labels.get("groupTypes") == ["Selector"], "benchmark attribution failed")
+
+
+def thresholds(runs):
+    groups = {mode: [r for r in runs if r["mode"] == mode] for mode in MODES}
+    if (any(len(group) < 3 for group in groups.values()) or
+            any(r.get("correct") is not True or r["mode"] not in MODES or
+                not all(math.isfinite(r[k]) and r[k] > 0 for k in ("MiBps", "peakKiB")) for r in runs)):
+        return {"withinLimits": False}
+    rates = {m: median(r["MiBps"] for r in g) for m, g in groups.items()}
+    peaks = {m: max(r["peakKiB"] for r in g) for m, g in groups.items()}
+    extra = peaks["patched"] - peaks["original"]
+    return {"medianMiBps": rates, "maxKiB": peaks, "extraKiB": extra,
+            "degradationPct": 100 * (1 - rates["patched"] / rates["original"]),
+            "withinLimits": rates["patched"] * 100 >= rates["original"] * 95 and extra <= 32 * 1024}
+
+
+STREAMS = 32
+DURATION = 122
+
+
+def usage(pid):
+    proc = Path(f"/proc/{pid}")
+    # Strip pid and (comm) before indexing Linux stat fields 14 and 15.
+    stat = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    ticks = int(stat[11]) + int(stat[12])
+    hwm = next(line for line in (proc / "status").read_text().splitlines() if line.startswith("VmHWM:"))
+    return ticks / os.sysconf("SC_CLK_TCK"), int(hwm.split()[1])
+
+
+def until(start, offset):
+    time.sleep(max(0, start + offset - time.monotonic()))
+    require(time.monotonic() - start < offset + 1, "missed poll deadline")
+
+
+def measure(mode, binary, load):
+    patched = mode == "patched"
+    reader = Reader() if patched else None
+    with mihomo(binary, patched) as (child, controller, server, _, address, *_), ExitStack() as stack:
+        # Keep the last write and drain clear of the boundary before the 181 s tail read.
+        phase = time.time() % 60
+        if phase > 45:
+            time.sleep(61 - phase)
+        pairs = [stack.enter_context(tcp_pair(address, server)) for _ in range(STREAMS)]
+        fds = [sock.fileno() for pair in pairs for sock in pair]
+        cpu, _ = usage(child.pid)
+        controller.body_bytes = 0
+        start = time.monotonic()
+        with subprocess.Popen([load, f"{DURATION}s", *map(str, fds)], pass_fds=fds,
+                              env={}, stdout=subprocess.PIPE) as traffic:
+            try:
+                polls = 0
+                if mode != "original":
+                    for offset in range(1, DURATION, 60 if patched else 2):
+                        until(start, offset)
+                        require(traffic.poll() is None, "load stopped early")
+                        if reader:
+                            reader.poll(controller)
+                        else:
+                            snapshot = controller("/connections") or {}
+                            active = snapshot.get("connections") or []
+                            require(len(active) == STREAMS and all(min(c["upload"], c["download"]) > 0
+                                                                  for c in active), "inactive snapshot")
+                        polls += 1
+                data, _ = traffic.communicate(timeout=max(1, start + DURATION + 15 - time.monotonic()))
+                require(traffic.returncode == 0, "load failed")
+            finally:
+                if traffic.poll() is None:
+                    traffic.kill()
+        end_cpu, peak = usage(child.pid)
+        body_bytes = controller.body_bytes
+        result = json.loads(data)
+        require(DURATION <= result["seconds"] <= DURATION + 10, "invalid load duration")
+        actual = uint(result["upload"]), uint(result["download"])
+        # Outside the measured interval: compare against the fresh process's global
+        # counters, and wait one more scheduled poll for the final sealed tail.
+        after = controller("/connections")
+        if reader:
+            require_complete_minute(reader.minutes.values())
+            until(start, 181)
+            reader.poll(controller)
+            require(reader.requests == polls + 1, "unexpected pagination")
+        check_delivery(after, actual, reader)
+        return dict(result, mode=mode, cpuSeconds=end_cpu - cpu, peakKiB=peak,
+                    MiBps=sum(actual) / (2**20 * result["seconds"]), polls=polls,
+                    bodyBytes=body_bytes, correct=True)
+
+
+def bench(original, patched):
+    runs = []
+    with tempfile.TemporaryDirectory(dir=patched.resolve(strict=True).parent) as temp:
+        load = Path(temp) / "load"
+        # Do not inherit the enclosing sub-hub module's newer Go requirement.
+        (Path(temp) / "go.mod").write_text("module local/load\n\ngo 1.23\n", encoding="ascii")
+        subprocess.run(["go", "build", "-o", load, Path(__file__).with_name("load.go").resolve()],
+                       cwd=temp, check=True, env=dict(os.environ, GOPROXY="off", GO111MODULE="on", GOWORK="off",
+                                                     GOEXPERIMENT="", GOTOOLCHAIN="go1.23.12", CGO_ENABLED="0"))
+        for mode in schedule():
+            run = measure(mode, patched if mode == "patched" else original, load)
+            print(json.dumps(run), flush=True)
+            runs.append(run)
+    return thresholds(runs)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["verify"])
-    parser.add_argument("--binary", required=True, type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("verify").add_argument("--binary", required=True, type=Path)
+    benchmark = commands.add_parser("bench")
+    benchmark.add_argument("--original", required=True, type=Path)
+    benchmark.add_argument("--patched", required=True, type=Path)
     args = parser.parse_args()
-    print(json.dumps(verify(args.binary)))
+    if args.command == "verify":
+        print(json.dumps(verify(args.binary)))
+    else:
+        summary = bench(args.original, args.patched)
+        print(json.dumps(summary))
+        if not summary["withinLimits"]:
+            raise SystemExit(1)

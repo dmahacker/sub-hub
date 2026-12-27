@@ -177,6 +177,52 @@ def traffic_row(up, down, origin, observed, marker, group="ProbeTCP"):
             "observed": observed, "reason": "", "upload": up, "download": down}
 
 
+class BenchmarkTest(unittest.TestCase):
+    def test_bench_requires_actual_delivery_and_seal(self):
+        bucket = dict(minute(1), rows=[traffic_row(3, 5, 1, 1, "a")])
+        reader = Reader()
+        reader.accept(page(bucket), None)
+        after = {"uploadTotal": 3, "downloadTotal": 5}
+        probe.check_delivery(after, (3, 5), reader)
+        for actual in [(3, 4), (0, 5), (5, 3)]:
+            with self.assertRaises(ValueError):
+                probe.check_delivery(after, actual, reader)
+        for bad in [minute(1), dict(bucket, coveredMs=59999),
+                    dict(bucket, rows=[traffic_row(3, 5, 1, 2, "a")])]:
+            reader.minutes[reader.cursor] = bad
+            with self.assertRaises(ValueError):
+                probe.check_delivery(after, (3, 5), reader)
+        with self.assertRaises(ValueError):
+            probe.check_delivery(after, (3, 5), Reader())
+
+    def test_rotating_serial_order(self):
+        self.assertEqual(list(probe.schedule()), [
+            "original", "snapshot", "patched", "snapshot", "patched", "original",
+            "patched", "original", "snapshot"])
+
+    def test_thresholds(self):
+        def sample(mode, throughput, rss):
+            return {"mode": mode, "MiBps": throughput, "peakKiB": rss, "correct": True}
+
+        runs = [sample("original", 100, 1024), sample("snapshot", 80, 2048),
+                sample("patched", 95, 1024 + 32 * 1024)] * 3
+        self.assertTrue(probe.thresholds(runs)["withinLimits"])
+        self.assertFalse(probe.thresholds(runs[:-1])["withinLimits"])
+        self.assertFalse(probe.thresholds([])["withinLimits"])
+        for key, value in [("MiBps", 94), ("peakKiB", 1024 + 32 * 1024 + 1)]:
+            with self.subTest(key=key):
+                bad = [dict(r, **{key: value}) if r["mode"] == "patched" else r for r in runs]
+                self.assertFalse(probe.thresholds(bad)["withinLimits"])
+        for index in range(3):
+            bad = copy.deepcopy(runs)
+            del bad[index]["correct"]
+            self.assertFalse(probe.thresholds(bad)["withinLimits"])
+        runs[-1] = sample("patched", 80, 1024)
+        self.assertTrue(probe.thresholds(runs)["withinLimits"])  # median, not minimum
+        runs[-1]["peakKiB"] += 32 * 1024 + 1
+        self.assertFalse(probe.thresholds(runs)["withinLimits"])  # max, not median
+
+
 class LoopbackTest(unittest.TestCase):
     def test_wait_for_tcp_forwarding_after_controller(self):
         with patch.object(probe, "tcp_pair") as pair, patch.object(probe.time, "sleep"):
@@ -186,6 +232,13 @@ class LoopbackTest(unittest.TestCase):
             pair.side_effect = ConnectionRefusedError()
             with self.assertRaisesRegex(ValueError, "tunnel startup timeout"):
                 probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
+
+    def test_target_accept_timeout_does_not_retry_with_another_client(self):
+        with patch.object(probe, "tcp_pair") as pair, patch.object(probe.time, "sleep"):
+            pair.side_effect = [TimeoutError(), pair.return_value]
+            with self.assertRaises(TimeoutError):
+                probe.wait_for_tunnel((probe.LOOPBACK, 1), None)
+            pair.assert_called_once()
 
     def test_failed_startup_reaps_child_and_removes_config(self):
         with patch.object(probe.subprocess, "Popen") as popen:
@@ -285,6 +338,7 @@ class LoopbackTest(unittest.TestCase):
             try:
                 controller = probe.Controller(server.server_port, "stub")
                 self.assertEqual(controller("/data"), page())
+                self.assertEqual(controller.body_bytes, len(json.dumps(page()).encode()))
                 with patch.object(probe, "MAX_BODY", 10), self.assertRaises(ValueError):
                     controller("/data")
                 for path in ("/truncated", "/busy", "/short"):
