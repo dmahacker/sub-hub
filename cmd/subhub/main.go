@@ -8,12 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"subhub/internal/core"
 	"subhub/internal/httpapi"
 	"subhub/internal/service"
+	"subhub/internal/stats"
 	"subhub/internal/store"
 	"subhub/web"
 )
@@ -118,6 +121,17 @@ func serve(data, listen, trusted string) error {
 	if err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveHTTP(ctx, data, ln, proxies)
+}
+
+func serveHTTP(parent context.Context, data string, ln net.Listener, proxies []netip.Prefix) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -128,36 +142,38 @@ func serve(data, listen, trusted string) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	svc := service.New(service.Options{Store: st, Dir: data, Exe: exe})
-	background := make(chan struct{})
-	go func() {
-		defer close(background)
-		svc.Run(ctx)
-	}()
+	opt := httpapi.Options{Service: svc, Store: st, Web: web.Files(), TrustedProxies: proxies}
+	var background sync.WaitGroup
+	ctx, stop := context.WithCancel(parent)
+	if db, err := stats.Open(data); err != nil {
+		slog.Warn("流量统计库不可用，已停用采集")
+	} else {
+		defer func() { _ = db.Close() }()
+		manager := stats.NewManager(db, st.Identity)
+		opt.StatsDB, opt.StatsManager = db, manager
+		background.Go(func() { manager.Run(ctx) })
+	}
+	background.Go(func() { svc.Run(ctx) })
 
 	srv := &http.Server{
-		Addr:              listen,
-		Handler:           httpapi.New(httpapi.Options{Service: svc, Store: st, Web: web.Files(), TrustedProxies: proxies}),
+		Handler:           httpapi.New(opt),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
 	failed := make(chan error, 1)
-	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("listening", "address", listen, "data", data)
+	go func() { failed <- srv.Serve(ln) }()
+	slog.Info("listening", "address", ln.Addr().String(), "data", data)
 	select {
-	case err := <-failed:
-		stop()
-		<-background
-		return err
+	case err = <-failed:
 	case <-ctx.Done():
 	}
+	stop()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err = srv.Shutdown(shutdown)
-	<-background
+	err = errors.Join(err, srv.Shutdown(shutdown))
+	background.Wait() // Join the final flush before closing either database.
 	return err
 }
 
