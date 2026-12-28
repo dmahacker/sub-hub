@@ -8,8 +8,8 @@ import (
 )
 
 // The device row describes the last successful output, plus the most recent
-// attempt and fetch. It is not a delivery log. A failed attempt may leave an
-// older version available and a fetch of that version must not count here.
+// attempt and subscription request. FetchedAt includes HEAD checks; it
+// cannot establish that the caller received or adopted the output.
 func delivery(o store.Output, v store.Version, next time.Time) string {
 	failed := o.Error != "" && !o.CheckedAt.Before(v.At) && (next.IsZero() || o.CheckedAt.Before(next))
 	if o.ConfigVersion == v.Version {
@@ -19,15 +19,15 @@ func delivery(o store.Output, v store.Version, next time.Time) string {
 		}
 		// Both times are stored to second precision, so a tie is inconclusive.
 		if o.FetchedAt.After(o.At) {
-			return status + "，已拉取（不代表采用）"
+			return status + "，收到订阅请求（不代表下载或采用）"
 		}
-		return status + "，未确认拉取"
+		return status + "，未确认订阅请求"
 	}
 	if failed {
 		return "生成失败"
 	}
 	if !next.IsZero() {
-		return "历史生成及拉取状态未知"
+		return "历史生成及订阅请求状态未知"
 	}
 	return "待生成"
 }

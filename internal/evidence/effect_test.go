@@ -72,13 +72,13 @@ func TestEffect(t *testing.T) {
 	}
 }
 
-func TestEffectFetchedWithoutAdoption(t *testing.T) {
+func TestEffectSubscriptionRequestWithoutAdoption(t *testing.T) {
 	f := setup(t, 1)
 	check(t, f.st.MarkFetched("d", f.at.Add(time.Minute)))
 	f.commit(t, 0, sample(f.previous, f.at.Add(-time.Minute), "one.example", "Fast", 5), sample(f.previous, f.at.Add(time.Minute), "one.example", "Fast", 6))
 	for _, db := range []*stats.DB{nil, f.db} {
 		got := f.effect(t, db, f.scope(), "one.example")
-		if len(got.Rows) != 0 || !strings.Contains(got.Summary, "已拉取") || !strings.Contains(got.Summary, "待观察") || strings.Contains(got.Summary, "已观测") {
+		if len(got.Rows) != 0 || !strings.Contains(got.Summary, "收到订阅请求") || strings.Contains(got.Summary, "已拉取") || !strings.Contains(got.Summary, "待观察") || strings.Contains(got.Summary, "已观测") {
 			t.Fatalf("incorrect adoption: %+v", got)
 		}
 	}
@@ -97,5 +97,54 @@ func TestEffectScopeAndCrossInstance(t *testing.T) {
 	got = f.effect(t, f.db, s, "one.example")
 	if len(got.Rows) != 0 || strings.Contains(got.Summary, "已生成") {
 		t.Fatalf("empty scope: %+v", got)
+	}
+}
+
+func TestPreviewAndEffectReusedMarker(t *testing.T) {
+	f := setup(t, 1)
+	at := f.at.Add(5 * time.Minute)
+	// Publish A again after B. One A connection survived both changes.
+	reused := f.publish(t, at, f.previous.Config, localConfig("fast", false))
+	reused.ID = "second-A"
+	post := at.Add(time.Minute)
+	stale := sample(f.previous, post, "one.example", "Fast", 13)
+	stale.Observed = reused
+	missing := stale
+	missing.Origin.ID = "undated"
+	missing.Origin.GeneratedAt = time.Time{}
+	missing.Download = 17
+	f.commit(t, 0, sample(f.current, at.Add(-time.Minute), "one.example", "Slow", 5), stale, missing, sample(reused, post, "one.example", "Fast", 7))
+	r := simulation()
+	r.Routes[0].Before, r.Routes[0].After = "fast", "slow"
+	preview, err := Preview(t.Context(), f.db, f.st, f.scope(), f.now, r)
+	check(t, err)
+	if preview.Routes[0].Bytes != 7 || preview.UnknownBytes != 35 {
+		t.Errorf("reused marker preview = %+v", preview)
+	}
+	got := f.effect(t, f.db, f.scope(), "one.example")
+	if len(got.Rows) != 2 || got.Rows[0].Line != "fast" || got.Rows[0].After != 7 || got.Rows[1].Before != 5 {
+		t.Fatalf("reused marker effect = %+v", got)
+	}
+}
+
+func TestPreviewAndEffectLineAliases(t *testing.T) {
+	f := setup(t, 1)
+	at := f.at.Add(5 * time.Minute)
+	cfg := localConfig("fast", false)
+	cfg.Lines[1].Name = "secret private.line"
+	cfg.Lines[0].Name = "direct"
+	seg := f.publish(t, at, "aliased", cfg)
+	post := at.Add(time.Minute)
+	f.commit(t, 0, sample(f.current, at.Add(-time.Minute), "one.example", "Slow", 5), sample(seg, post, "one.example", cfg.Lines[1].Name, 7), sample(seg, post, "one.example", "direct", 11))
+	r := simulation()
+	r.Routes[0].Before, r.Routes[0].After = "fast", "slow"
+	preview, err := Preview(t.Context(), f.db, f.st, f.scope(), f.now, r)
+	check(t, err)
+	if preview.Routes[0].Bytes != 7 || preview.UnknownBytes != 16 || strings.Contains(strings.Join(preview.Warnings, " "), "secret") {
+		t.Errorf("aliased preview = %+v", preview)
+	}
+	got := f.effect(t, f.db, f.scope(), "one.example")
+	if len(got.Rows) != 3 || got.Rows[0].Line != "direct" || got.Rows[0].After != 11 || got.Rows[1].Line != "fast" || got.Rows[1].After != 7 {
+		t.Fatalf("aliased effect = %+v", got)
 	}
 }

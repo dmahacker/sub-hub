@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"subhub/internal/identity"
+	"subhub/internal/model"
 	"subhub/internal/stats"
 	"subhub/internal/store"
 )
@@ -42,19 +43,21 @@ func setup(t *testing.T, n int) *fixture {
 		check(t, err)
 		f.instances = append(f.instances, in)
 	}
-	publish := func(at time.Time, name, target string) stats.Segment {
-		v, err := st.Publish(localConfig(target, false), at)
-		check(t, err)
-		f.version = v
-		generated := at.Add(time.Second)
-		out := store.Output{Device: "d", ConfigVersion: v, Content: []byte("secret"), At: generated}
-		meta := identity.Output{ID: name, Device: "d", ContentKey: name, DeviceName: "secret"}
-		check(t, st.SaveOutput(out, meta))
-		return stats.Segment{ID: name, State: "latest", From: generated, To: now, Device: "secret", Config: name, GeneratedAt: generated}
-	}
-	f.previous = publish(f.at.Add(-time.Hour), "old", "fast")
-	f.current = publish(f.at, "new", "slow")
+	f.previous = f.publish(t, f.at.Add(-time.Hour), "old", localConfig("fast", false))
+	f.current = f.publish(t, f.at, "new", localConfig("slow", false))
 	return f
+}
+
+func (f *fixture) publish(t *testing.T, at time.Time, name string, cfg model.Config) stats.Segment {
+	t.Helper()
+	v, err := f.st.Publish(cfg, at)
+	check(t, err)
+	f.version = v
+	generated := at.Add(time.Second)
+	out := store.Output{Device: "d", ConfigVersion: v, Content: []byte("secret"), At: generated}
+	meta := identity.Output{ID: name, Device: "d", ContentKey: name, DeviceName: "secret"}
+	check(t, f.st.SaveOutput(out, meta))
+	return stats.Segment{ID: name, State: "latest", From: generated, To: f.now, Device: "secret", Config: name, GeneratedAt: generated}
 }
 
 func (f *fixture) commit(t *testing.T, idx int, rows ...stats.BucketRow) {

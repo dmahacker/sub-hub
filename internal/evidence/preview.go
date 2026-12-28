@@ -67,7 +67,7 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 		return Report{}, err
 	}
 	r.Coverage, r.Truncated = coverage(s.AISampleResult), s.Truncated
-	ids := lineIDs(cfg)
+	ids := lineIDs(db, cfg)
 	outputs, err := deliveries(st, result.Devices)
 	if err != nil {
 		return Report{}, err

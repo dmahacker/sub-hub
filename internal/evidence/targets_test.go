@@ -45,3 +45,15 @@ func TestEffectTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestEffectTargetsMoveUnderBaseCategory(t *testing.T) {
+	before, after := localConfig("fast", false), localConfig("fast", true)
+	// The local layer adds sections to categories supplied by the base or feed.
+	before.Layers[0].Overlay.Categories = nil
+	after.Layers[0].Overlay.Categories = nil
+	after.Layers[0].Overlay.Sections[2] = model.SectionOp{Op: model.OpMove, ID: "downloads", Before: "base-section"}
+	got := effectTargets(before, after, []string{"d"}, nil)
+	if !reflect.DeepEqual(got, map[string][]string{"d": {"one.example", "three.example"}}) {
+		t.Fatalf("moved section targets = %v", got)
+	}
+}
