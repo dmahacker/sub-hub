@@ -1,0 +1,117 @@
+// Package aitrace defines the public, redacted diagnostics for a built-in AI run.
+package aitrace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+type Step struct {
+	Index            int       `json:"index"`
+	Kind             string    `json:"kind"`
+	Name             string    `json:"name"`
+	Status           string    `json:"status"`
+	At               time.Time `json:"at"`
+	DurationMs       int64     `json:"durationMs"`
+	Input            string    `json:"input,omitempty"`
+	Output           string    `json:"output,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	PromptTokens     int64     `json:"promptTokens,omitempty"`
+	CompletionTokens int64     `json:"completionTokens,omitempty"`
+	TotalTokens      int64     `json:"totalTokens,omitempty"`
+}
+
+type failure struct {
+	text        string
+	recoverable bool
+	cause       error
+}
+
+func (e failure) Error() string { return e.text }
+func (e failure) Unwrap() error { return e.cause }
+
+var failures = map[string]failure{
+	"limit":      {text: "单次查询 limit 应为 1 到 100，请调整后重试", recoverable: true},
+	"query":      {text: "查询条件无效，请核对分组、时间窗和筛选条件", recoverable: true},
+	"params":     {text: "工具参数无效，请核对工具定义和输入格式", recoverable: true},
+	"large":      {text: "工具结果过大，请缩小查询范围或减少返回条数", recoverable: true},
+	"policy":     {text: "请先确认分流策略；当前仅可分析或建议策略", recoverable: true},
+	"permission": {text: "工具未授权，请核对当前权限和授权范围"},
+	"tool":       {text: "工具执行失败，请检查工具所需的数据和配置"},
+	"storage":    {text: "AI 运行记录写入失败，请检查存储状态"},
+	"busy":       {text: "AI 请求过多，请稍后重试"},
+	"call_limit": {text: "工具调用总次数超限，请减少查询次数后重跑"},
+
+	"model_missing":   {text: "请先选择模型"},
+	"model_address":   {text: "模型地址无效，请检查模型服务地址"},
+	"model_transport": {text: "模型连接失败，请检查服务地址和网络连接"},
+	"model_protocol":  {text: "模型响应格式无效，请检查模型是否兼容 Chat Completions 和工具调用"},
+	"model_request":   {text: "模型请求无效或过大，请缩短提示或减少工具结果"},
+	"model_large":     {text: "模型响应过大，请缩小分析范围"},
+	"model_tool":      {text: "模型返回了无效的工具调用，请检查工具调用兼容性"},
+	"model_timeout":   {text: "模型请求超时，请检查服务响应速度或缩小分析范围", cause: context.DeadlineExceeded},
+	"tool_timeout":    {text: "工具执行超时，请缩小查询范围后重跑", cause: context.DeadlineExceeded},
+	"run_timeout":     {text: "AI 运行超时，请缩小分析范围后重跑", cause: context.DeadlineExceeded},
+	"cancelled":       {text: "AI 运行已取消", cause: context.Canceled},
+	"tool_result":     {text: "工具结果格式无效，请检查工具状态"},
+	"write_large":     {text: "写入工具的结果过大，运行已停止"},
+}
+
+// New uses a fixed diagnostic code, never caller-supplied error text.
+func New(code string) error {
+	if e, ok := failures[code]; ok {
+		return e
+	}
+	return errors.New("未知 AI 错误")
+}
+
+// HTTPStatus exposes only the provider's status number and a fixed hint.
+func HTTPStatus(status int) error {
+	if status < 100 || status > 599 || status == http.StatusOK {
+		return New("model_protocol")
+	}
+	hint := "请检查模型服务配置"
+	switch {
+	case status >= 300 && status < 400:
+		hint = "请检查模型服务地址，运行时不会跟随重定向"
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		hint = "请核对 API 密钥和模型访问权限"
+	case status == http.StatusNotFound:
+		hint = "请检查模型服务地址、版本路径和模型名称"
+	case status == http.StatusTooManyRequests:
+		hint = "模型服务限流或额度不足，请检查用量或稍后重试"
+	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+		hint = "模型服务超时，请稍后重试或缩小分析范围"
+	case status >= 500:
+		hint = "模型服务暂不可用，请稍后重试"
+	case status >= 400:
+		hint = "请检查模型名称、请求限制和工具调用支持"
+	}
+	return failure{text: fmt.Sprintf("模型服务返回 HTTP %d：%s", status, hint)}
+}
+
+// Controlled strips wrapping text. Joined failures are ambiguous and are not
+// classified, so one recoverable member cannot hide a terminal failure.
+func Controlled(err error) error {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if e, ok := err.(failure); ok {
+			return e
+		}
+	}
+	return nil
+}
+
+func Public(err error) string {
+	if e := Controlled(err); e != nil {
+		return e.Error()
+	}
+	return ""
+}
+
+func Recoverable(err error) bool {
+	e, ok := Controlled(err).(failure)
+	return ok && e.recoverable
+}
