@@ -103,18 +103,17 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 	switch name {
 	case "query_traffic":
 		var q stats.Query
-		if toolInput(args, &q) != nil || q.GroupBy == "" {
-			return nil, aitrace.New("query")
-		}
 		if s.StatsDB == nil || len(scope.Instances) == 0 {
 			return schema{"available": false, "message": "无可用统计，仅可静态分析"}, nil
 		}
-		for _, ids := range [][]string{q.Instances, q.Filters["instance"]} {
-			for _, id := range ids {
-				if !slices.Contains(scope.Instances, id) {
-					return nil, aitrace.New("permission")
-				}
-			}
+		if !scope.Allows(q, now) {
+			return nil, aitrace.New("permission")
+		}
+		if toolInput(args, &q) != nil || q.GroupBy == "" {
+			return nil, aitrace.New("query")
+		}
+		if !scope.Allows(q, now) {
+			return nil, aitrace.New("permission")
 		}
 		if q.Limit < 0 || q.Limit > 100 {
 			return nil, aitrace.New("limit")
@@ -125,11 +124,11 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		if q.Limit == 0 {
 			q.Limit = 30
 		}
-		if q.From.IsZero() {
-			q.From = now.Truncate(time.Minute).Add(-time.Duration(min(7, scope.Days)) * 24 * time.Hour)
-		}
-		if err := s.ai.NoteEvidence(a, q.From); err != nil {
-			return nil, aitrace.New("permission")
+		scope.BeforeRead = func(from time.Time) error {
+			if err := s.ai.NoteEvidence(a, from); err != nil {
+				return aitrace.New("permission")
+			}
+			return nil
 		}
 		result, err := s.StatsDB.AIQuery(ctx, scope, now, q)
 		if errors.Is(err, stats.ErrInvalidQuery) {
@@ -137,8 +136,11 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		return result, err
 	case "list_versions":
-		if toolInput(args, &struct{}{}) != nil || len(scope.Devices) == 0 {
-			return nil, errTool
+		if len(scope.Devices) == 0 {
+			return nil, aitrace.New("permission")
+		}
+		if toolInput(args, &struct{}{}) != nil {
+			return nil, aitrace.New("params")
 		}
 		return s.aiVersions(a, now)
 	}
@@ -174,8 +176,11 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			Global string
 			Lines  map[string]string
 		}
-		if !a.Write || toolInput(args, &in) != nil {
-			return nil, errTool
+		if !a.Write {
+			return nil, aitrace.New("permission")
+		}
+		if toolInput(args, &in) != nil || strings.TrimSpace(in.Global) == "" {
+			return nil, aitrace.New("params")
 		}
 		p := assistant.Policy{Global: in.Global, Lines: in.Lines, Version: policy.Version}
 		if err := policyCovers(cfg, p); err != nil {
@@ -189,6 +194,14 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		if toolInput(args, &in) != nil || len(in.Changes) == 0 || len(in.Changes) > 32 {
 			return nil, aitrace.New("params")
+		}
+		if name == "propose_changes" {
+			if !a.Write {
+				return nil, aitrace.New("permission")
+			}
+			if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
+				return nil, aitrace.New("params")
+			}
 		}
 		if name == "propose_changes" && (policy.Version == 0 || policyCovers(cfg, policy) != nil) {
 			return nil, aitrace.New("policy")
@@ -213,9 +226,6 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 				return nil, errTool
 			}
 			return report, nil
-		}
-		if !a.Write || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
-			return nil, errTool
 		}
 		if err = s.Service.CheckAIOutput(ctx, next, res.Devices); err != nil {
 			return nil, err

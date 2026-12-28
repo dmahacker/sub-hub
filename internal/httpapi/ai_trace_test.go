@@ -121,3 +121,47 @@ func TestAITraceUnconfirmedPolicy(t *testing.T) {
 		t.Fatal("unconfirmed proposal staged")
 	}
 }
+
+func TestAITraceGrantAndCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, args string
+		deny             bool
+	}{
+		{"no devices", "query_traffic", `{"groupBy":"domain"}`, true},
+		{"invalid group", "query_traffic", `{"groupBy":"not-supported"}`, false},
+		{"bad filter", "query_traffic", `{"groupBy":"domain","filters":{"unknown":["x"]}}`, false},
+		{"versions", "list_versions", `{"extra":1}`, false},
+		{"policy", "suggest_policy", `{"lines":[]}`, false},
+		{"proposal", "propose_changes", `{"changes":[{"action":"set","domain":"test.example","line":"direct"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := statsDB(t)
+			e := aiSetup(t, func(o *Options) { o.StatsDB = db })
+			scope := aiMap{"instances": []string{"i"}, "days": 7}
+			if !tc.deny {
+				scope["devices"] = []string{"d1"}
+			}
+			var calls atomic.Int32
+			traceRun(t, e, func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					traceCalls(w, tc.tool, tc.args)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(aiMap{"choices": []any{aiMap{"message": aiMap{"role": "assistant", "content": "OK"}}}})
+			}, scope)
+			run := traceState(t, e, func(r aiMap) bool { return r["status"] != "running" })
+			if tc.deny {
+				if run["status"] != "failed" || calls.Load() != 1 {
+					t.Fatal(run)
+				}
+				return
+			}
+			if run["status"] != "completed" || run["at"] != run["evidenceFrom"] || !strings.Contains(run["steps"].([]any)[1].(aiMap)["error"].(string), map[bool]string{true: "查询", false: "参数"}[tc.tool == "query_traffic"]) {
+				t.Fatal(run)
+			}
+			e.now = e.now.Add(time.Minute)
+			aiPost(e, "run", aiMap{"kind": "chat", "previous": run["id"], "prompt": "follow up"})
+			traceState(t, e, func(r aiMap) bool { return r["status"] == "completed" })
+		})
+	}
+}

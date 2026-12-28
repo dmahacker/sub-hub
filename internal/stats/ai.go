@@ -17,26 +17,34 @@ type AIScope struct {
 	AllTraffic bool      `json:"allTraffic"`
 	Lookup     Lookup    `json:"-"` // store.Identity
 	Now        time.Time `json:"-"` // AISamples clock; zero uses time.Now
+	// BeforeRead binds the validated window to a run before opening the snapshot.
+	BeforeRead func(time.Time) error `json:"-"`
+}
+
+// Allows separates hard grant boundaries from correctable query syntax.
+// Optional endpoints default to the authorized window inside AIQuery.
+func (s AIScope) Allows(q Query, now time.Time) bool {
+	if s.Days < 1 || s.Days > DBRetentionDays || len(s.Instances) == 0 || len(s.Instances) > 100 || slices.Contains(s.Instances, "") ||
+		!s.AllTraffic && (s.Lookup == nil || len(s.Devices) == 0 || slices.Contains(s.Devices, "")) {
+		return false
+	}
+	for _, ids := range [][]string{q.Instances, q.Filters["instance"]} {
+		if len(ids) > 100 {
+			return false
+		}
+		for _, id := range ids {
+			if !slices.Contains(s.Instances, id) {
+				return false
+			}
+		}
+	}
+	return (q.From.IsZero() || !q.From.Before(now.Truncate(time.Minute).Add(-time.Duration(s.Days)*24*time.Hour))) && !q.To.After(now)
 }
 
 // Both entry points use complete, half-open UTC minutes. A caller cannot move
 // the lookback horizon backwards by supplying an earlier end time.
 func (s AIScope) window(q Query, now time.Time) (Result, error) {
-	if s.Days < 1 || s.Days > DBRetentionDays || len(s.Instances) == 0 || len(s.Instances) > 100 || slices.Contains(s.Instances, "") ||
-		!s.AllTraffic && (s.Lookup == nil || len(s.Devices) == 0 || slices.Contains(s.Devices, "")) {
-		return Result{}, ErrInvalidQuery
-	}
-	for _, ids := range [][]string{q.Instances, q.Filters["instance"]} {
-		if len(ids) > 100 {
-			return Result{}, ErrInvalidQuery
-		}
-		for _, id := range ids {
-			if !slices.Contains(s.Instances, id) {
-				return Result{}, ErrInvalidQuery
-			}
-		}
-	}
-	if q.From.Before(now.Truncate(time.Minute).Add(-time.Duration(s.Days)*24*time.Hour)) || q.To.After(now) {
+	if q.From.IsZero() || !s.Allows(q, now) {
 		return Result{}, ErrInvalidQuery
 	}
 	if q.Timezone == "" {
@@ -103,6 +111,11 @@ func (db *DB) aiRead(ctx context.Context, s AIScope, now time.Time, q Query, rea
 	r, err := s.window(q, now)
 	if err != nil {
 		return Result{}, err
+	}
+	if s.BeforeRead != nil {
+		if err := s.BeforeRead(q.From); err != nil {
+			return Result{}, err
+		}
 	}
 	if len(q.Instances) == 0 {
 		q.Instances = s.Instances
