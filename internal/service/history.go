@@ -353,11 +353,11 @@ func (s *Service) undo(version int64, target, current model.Config) (model.Confi
 		if err != nil {
 			return current, err
 		}
-		if _, err := undoConfig(parent, target, intermediate); err != nil {
+		if _, err := s.undoSnapshot(parent, target, intermediate); err != nil {
 			return current, err
 		}
 	}
-	return undoConfig(parent, target, current)
+	return s.undoSnapshot(parent, target, current)
 }
 
 func (s *Service) ConfirmHistory(ctx context.Context, action string, version int64, stamp string) (int64, error) {

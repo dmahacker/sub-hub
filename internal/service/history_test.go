@@ -322,24 +322,106 @@ func TestHistorySectionMoveAndCategoryTarget(t *testing.T) {
 
 func TestHistoryUndoCannotShadowLaterRoute(t *testing.T) {
 	const rule = "DOMAIN,x.example"
-	config := func(first, second []string) model.Config {
-		c := historyRules(first...)
-		c.Layers[0].Overlay.Sections = append(c.Layers[0].Overlay.Sections, model.SectionOp{ID: "own:2", Op: "add", Category: "Rest", Rules: second})
-		return c
-	}
-	parent, target := config([]string{rule}, nil), config(nil, nil)
-	later := config(nil, []string{rule})
-	if _, err := undoConfig(parent, target, later); err == nil {
-		t.Error("restored rule shadows the later section")
-	}
-	later = config(nil, nil)
-	later.Layers = append(later.Layers, model.Layer{ID: "other", Overlay: model.Overlay{Rules: []model.RuleOp{{Op: "add", Section: "own:2", Rule: "domain, X.EXAMPLE"}}}})
-	if _, err := undoConfig(parent, target, later); err == nil {
-		t.Error("restored rule shadows the later layer")
-	}
-	later.Layers[1].Overlay.Rules[0].Rule = "DOMAIN,y.example"
-	if _, err := undoConfig(parent, target, later); err != nil {
-		t.Fatal("unrelated rule", err)
+	for _, tc := range []struct {
+		name     string
+		prepare  func(*model.Config)
+		later    func(*model.Config)
+		conflict bool
+	}{
+		{name: "later section rule", later: func(cfg *model.Config) {
+			b := &cfg.Layers[1].Overlay.Sections[0]
+			b.Rules = append(b.Rules, rule)
+		}, conflict: true},
+		{name: "later layer rule", later: func(cfg *model.Config) {
+			cfg.Layers = append(cfg.Layers, model.Layer{ID: "other", Name: "other", Overlay: model.Overlay{Rules: []model.RuleOp{{Op: "add", Section: "own:2", Rule: "domain, X.EXAMPLE"}}}})
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "other")
+		}, conflict: true},
+		{name: "re-enabled section", prepare: func(cfg *model.Config) {
+			b := &cfg.Layers[1].Overlay
+			b.Sections[0].Rules = []string{rule}
+			b.Sections = append(b.Sections, model.SectionOp{Op: "disable", ID: "own:2"})
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections = cfg.Layers[1].Overlay.Sections[:1]
+		}, conflict: true},
+		{name: "re-enabled category", prepare: func(cfg *model.Config) {
+			b := &cfg.Layers[1].Overlay
+			b.Categories = []model.CategoryOp{{Op: "add", Name: "B", Target: &model.Target{Kind: model.ToDirect}}, {Op: "disable", Name: "B"}}
+			b.Sections[0].Category = "B"
+			b.Sections[0].Rules = []string{rule}
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Categories = cfg.Layers[1].Overlay.Categories[:1]
+		}, conflict: true},
+		{name: "re-enabled cached section", prepare: func(cfg *model.Config) {
+			b := &cfg.Layers[1].Overlay
+			b.Sections[0].URL = strings.TrimSuffix(cfg.Base.URL, "base.ini") + "second.list"
+			b.Sections = append(b.Sections, model.SectionOp{Op: "disable", ID: "own:2"})
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections = cfg.Layers[1].Overlay.Sections[:1]
+		}, conflict: true},
+		{name: "later rule remains disabled", prepare: func(cfg *model.Config) {
+			b := &cfg.Layers[1].Overlay
+			b.Sections = append(b.Sections, model.SectionOp{Op: "disable", ID: "own:2"})
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{rule}
+		}},
+		{name: "enabled on device", prepare: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{rule}
+			cfg.Devices[0].Layers = []string{"mine"}
+		}, later: func(cfg *model.Config) {
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "second")
+		}, conflict: true},
+		{name: "different devices", prepare: func(cfg *model.Config) {
+			cfg.Devices[0].Layers = []string{"mine"}
+			cfg.Devices = append(cfg.Devices, model.Device{ID: "d2", Name: "tablet", Format: "mihomo", Layers: []string{"second"}})
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{rule}
+		}},
+		{name: "later route retains priority", prepare: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Before = "own:1"
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{rule}
+		}},
+		{name: "unrelated condition", later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Rules = []model.RuleOp{{Op: "add", Section: "own:2", Rule: "DOMAIN,y.example"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			e.web.set("/second.list", rule+"\n")
+			e.addSource("a")
+			e.addSource("b")
+			cfg := e.config()
+			cfg.Layers = historyRules(rule, "DOMAIN,keep.example").Layers
+			cfg.Layers = append(cfg.Layers, model.Layer{ID: "second", Name: "second", Overlay: model.Overlay{
+				Categories: []model.CategoryOp{{Op: "set", Name: "Rest", Target: &model.Target{Kind: model.ToDirect}}},
+				Sections:   []model.SectionOp{{Op: "add", ID: "own:2", Category: "Rest", Rules: []string{"DOMAIN,other.example"}}},
+			}})
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "second")
+			if tc.prepare != nil {
+				tc.prepare(&cfg)
+			}
+			e.publish(cfg)
+			cfg.Layers[0].Overlay.Sections[0].Rules = []string{"DOMAIN,keep.example"}
+			e.publish(cfg)
+			tc.later(&cfg)
+			e.publish(cfg)
+			review, err := e.HistoryPreview(t.Context(), "undo", 2)
+			if tc.conflict {
+				if err == nil || !strings.Contains(err.Error(), "冲突") {
+					t.Fatalf("expected conflict, got %v", err)
+				}
+				return
+			}
+			e.ok(err)
+			_, err = e.ConfirmHistory(t.Context(), "undo", 2, review.Stamp)
+			e.ok(err)
+			live, v, err := e.Published()
+			e.ok(err)
+			cfg.Layers[0].Overlay.Sections[0].Rules = []string{rule, "DOMAIN,keep.example"}
+			if diff := historyDiff(cfg, live); v != 4 || len(diff) != 0 {
+				t.Fatal(v, diff)
+			}
+		})
 	}
 }
 
