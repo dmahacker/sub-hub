@@ -22,7 +22,7 @@ export interface Proposal {
 }
 export interface Workspace {
   settings: AISettings; tokens: Token[]; policy: Policy; suggestions: Policy[]; runs: Run[]; proposals: Proposal[]
-  devices: Named[]; lines: Named[]; instances: Named[]; layer: boolean; dirty: boolean; version: number
+  devices: (Named & { ai?: boolean })[]; lines: Named[]; instances: Named[]; layer: boolean; dirty: boolean; version: number; revision?: number
 }
 export interface Preview {
   stamp: string; manual: boolean; devices: string[] | null; diff: string[] | null; unknownBytes: number; truncated: boolean; coverage: string; warnings: string[] | null
@@ -52,8 +52,8 @@ export function settingsBody(form: ReturnType<typeof editSettings>, saved: AISet
 export function workspace(raw: Wire<Workspace>): Workspace {
   const { apiKey: _, ...settings } = editSettings(raw.settings)
   return {
-    settings, version: raw.version, layer: raw.layer, dirty: raw.dirty, policy: policy(raw.policy), suggestions: (raw.suggestions ?? []).map(policy),
-    instances: raw.instances ?? [], lines: raw.lines ?? [], devices: raw.devices ?? [],
+    settings, version: raw.version, revision: raw.revision, layer: raw.layer, dirty: raw.dirty, policy: policy(raw.policy), suggestions: (raw.suggestions ?? []).map(policy),
+    instances: raw.instances ?? [], lines: raw.lines ?? [], devices: (raw.devices ?? []).map(({ id, name, ai }) => ({ id, name, ai: typeof ai === 'boolean' ? ai : undefined })),
     runs: (raw.runs ?? []).map((r) => ({ ...r, scope: r.scope && scope(r.scope), steps: r.steps ?? undefined })),
     tokens: (raw.tokens ?? []).map((t) => ({ id: t.id, name: t.name, write: t.write, scope: scope(t.scope) })),
     proposals: (raw.proposals ?? []).map((p) => ({ ...p, scope: scope(p.scope), changes: p.changes ?? [] })),

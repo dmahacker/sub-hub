@@ -7,7 +7,7 @@ import * as ui from '../ui'
 import { workspace, type Run, type Workspace } from '../lib/ai'
 import { AI_LAYER } from '../lib/layers'
 import * as notifications from '../lib/toast'
-import type { Problem, View } from '../lib/types'
+import type { Draft, Problem, View } from '../lib/types'
 import { AIPage } from './ai'
 import { RetryRunDialog } from './ai-run'
 import { Problems } from './traffic'
@@ -30,9 +30,10 @@ const failed: Run = {
   id: 'failed', kind: 'analysis', status: 'failed', prompt: '检查遗漏的下载流量', answer: '', error: 'AI 运行失败',
   at: '2026-12-28T00:00:00Z', source: 'builtin:old-model',
 }
-const render = (page: React.ReactNode, changes?: Partial<Workspace>, entry = '/ai') => {
+const render = (page: React.ReactNode, changes?: Partial<Workspace>, entry = '/ai', draft?: Draft) => {
   const client = new QueryClient()
   client.setQueryData(['ai'], { ...data, ...changes })
+  if (draft) client.setQueryData(['draft'], draft)
   return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter initialEntries={[entry]}>{page}</MemoryRouter></QueryClientProvider>)
 }
 
@@ -62,6 +63,66 @@ it('loads a run deep link without showing unrelated records or treating it as mi
 it('allows clearing a lone MCP policy suggestion even without an analysis or proposal', () => {
   expect(render(<AIPage />)).not.toContain('清除记录')
   expect(render(<AIPage />, { suggestions: [{ version: 0, global: '下载优先直连', lines: {} }] })).toContain('清除记录')
+})
+
+it('offers two in-place access paths without an active source and keeps existing run links readable', () => {
+  const html = render(<AIPage />, { runs: [failed] }, '/ai?run=failed')
+  for (const text of ['接入内置 AI', '接入 MCP', '原分析', failed.prompt]) expect(html).toContain(text)
+  expect(html).not.toContain('内置 AI 尚未启用')
+  expect(html).not.toContain('开始分析')
+})
+
+it('prioritizes MCP device permissions, proposals and suggestions without suggesting a web chat', () => {
+  const html = render(<AIPage />, {
+    tokens: [{ id: 'token', name: '家用客户端', scope, write: false }],
+    suggestions: [{ version: 0, global: '策略初稿', lines: {} }],
+  })
+  for (const text of ['MCP · 家用客户端', '流量权限', '提交权限', 'AI 规则', '未知', '只读', '新建令牌', '待审提案', '策略草案']) expect(html).toContain(text)
+  expect(html).not.toMatch(/分析条件|开始分析|发送对话|内置 AI 尚未启用|启用手机/)
+})
+
+it('names device actions and distinguishes live, pending, and unavailable bindings', () => {
+  const state = { revision: 5, devices: [{ ...data.devices[0], ai: false }], tokens: [{ id: 't', name: '客户端', scope, write: true }] }
+  const device = { ...data.devices[0], format: 'mihomo', layers: null }
+  const draft: Draft = { revision: 5, config: {
+    base: { url: '', intervalHours: 24, useProxy: false }, defaultLine: '', knownCategories: null,
+    lines: [], layers: [], devices: [device], test: { url: '', interval: 300, tolerance: 50 },
+  } }
+  expect(render(<AIPage />, state, '/ai', draft)).toContain('启用手机的 AI 规则')
+  const staged = { ...draft, config: { ...draft.config, layers: [{ id: AI_LAYER, name: 'AI', overlay: {} }], devices: [{ ...device, layers: [AI_LAYER] }] } }
+  const pending = render(<AIPage />, { ...state, dirty: true }, '/ai', staged)
+  for (const text of ['未启用', '待启用', '查看改动并发布']) expect(pending).toContain(text)
+  expect(pending).not.toContain('启用手机的 AI 规则')
+  const legacy = render(<AIPage />, { ...state, devices: data.devices }, '/ai', draft)
+  expect(legacy).toContain('未知')
+  expect(legacy).not.toContain('启用手机的 AI 规则')
+})
+
+it('does not promote built-in analysis without any device or traffic grant', () => {
+  const html = render(<AIPage />, { settings: { ...data.settings, enabled: true, scope: { ...scope, devices: [] } } })
+  expect(html).toContain('调整授权')
+  expect(html).not.toContain('开始分析')
+})
+
+it('collapses inactive access forms and shows device grants on active token cards', () => {
+  const tokens = [{ id: 'token', name: '客户端', scope, write: false }]
+  const closed = render(<AIPage />, { tokens, settings: { ...data.settings, mcpEnabled: false } }, '/ai?tab=access')
+  expect(closed).not.toMatch(/API Key|模型服务地址|新建令牌|每天自动分析|客户端名称/)
+  const open = render(<AIPage />, { tokens }, '/ai?tab=access')
+  for (const text of ['手机', '流量权限', '提交权限', '新建令牌', '撤销']) expect(open).toContain(text)
+  expect(open).not.toContain('API Key')
+})
+
+it('shows missing policy fields before completed ones and compares suggestions per item', () => {
+  const html = render(<AIPage />, {
+    lines: [{ id: 'l1', name: '主力' }, { id: 'l2', name: '备用' }],
+    policy: { version: 1, global: '原策略', lines: { l1: '视频' } },
+    suggestions: [{ version: 1, global: '新策略', lines: { l1: '下载', l2: '会议' } }],
+  }, '/ai?tab=policy')
+  for (const text of ['2/3', '补全缺项', '备用 · l2', '主力 · l1', '会议', '载入并编辑']) expect(html).toContain(text)
+  expect(html.indexOf('备用 · l2')).toBeLessThan(html.indexOf('主力 · l1'))
+  expect(html.indexOf('会议')).toBeLessThan(html.indexOf('主力 · l1'))
+  expect(html).not.toContain('让内置 AI 推断')
 })
 
 it('keeps old failed runs readable and offers to rerun only failed runs', () => {

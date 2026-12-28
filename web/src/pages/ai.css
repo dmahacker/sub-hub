@@ -7,12 +7,28 @@
 .ai-panel .inline:empty { display: none; }
 .ai-panel summary { cursor: pointer; }
 .ai-panel details[open] summary { margin-bottom: 12px; }
-.ai-fields { border: 0; margin: 0; padding: 0; }
+.ai-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .ai-divider { border-top: 1px solid var(--line); padding-top: 16px; }
-.ai-status > div { display: grid; grid-template-columns: 6em 1fr; gap: 12px; padding: 8px 0; }
-.ai-status > div + div { border-top: 1px solid var(--line); }
-.ai-status dt { color: var(--muted); }
-.ai-status dd { text-align: right; }
+.ai-devices { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+.ai-devices :is(th, td) { padding: 8px; border-bottom: 1px solid var(--line); }
+.ai-devices thead { color: var(--muted); background: var(--sunken); }
+.ai-devices tbody th { width: 34%; }
+.ai-devices td:last-child { width: 25%; }
+.ai-devices .button { min-height: 30px; padding-block: 3px; }
+.ai-panel .button.ai-uncovered { white-space: normal; text-align: left; max-width: 100%; }
+.ai-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ai-compare .ai-prompt { align-self: stretch; }
+.ai-panel :is(.select, .field, .inline > .grow) { min-width: 0; }
+@media (max-width: 680px) {
+  .ai-compare { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .ai-devices, .ai-devices tbody, .ai-devices tr, .ai-devices tbody th { display: block; width: 100%; }
+  .ai-devices thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .ai-devices tr { border-radius: var(--radius); background: var(--sunken); padding: 8px; }
+  .ai-devices tr + tr { margin-top: 10px; }
+  .ai-devices td, .ai-devices td:last-child { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; border: none; }
+  .ai-devices td::before { content: attr(data-label); white-space: nowrap; color: var(--muted); }
+  .ai-devices .inline { justify-content: flex-end; }
+}
 .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ai-answer { max-height: min(55dvh, 480px); overflow: auto; padding-inline-end: 8px; line-height: 1.75; }
 .ai-answer :is(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: 1.05em; line-height: 1.45; }

@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { approval, editSettings, previewKey, selectGroup, settingsBody, workspace, type Preview, type Proposal, type Workspace } from './ai'
 import { AI_LAYER, copyAIRule, editableLayer } from './layers'
+import { editBinding, policyProgress, readiness, replacesEdits } from './ai-readiness'
+import { stageBindings } from './ai-api'
+import { queries } from './data'
 import { dropAllStale, replaceLine, setTargets } from './overlay'
 import type { Config, Layer } from './types'
 
@@ -101,5 +104,115 @@ describe('AI layer in the ordinary editor', () => {
     const manual = copied.layers.find(editableLayer)!
     expect(manual.overlay.sections?.[0].before).toBeUndefined()
     expect(manual.overlay.sections?.[0].after).toBeUndefined()
+  })
+})
+
+describe('workspace readiness', () => {
+  const devices = [{ id: 'phone', name: '手机', ai: true }, { id: 'pad', name: '平板', ai: false }]
+  const read = { id: 'r', name: '读', scope, write: false }
+  const write = { id: 'w', name: '写', scope: { ...scope, instances: [], devices: ['pad'] }, write: true }
+  const mcp = { ...data, settings: { ...settings, enabled: false, mcpEnabled: true }, tokens: [read, write], devices, instances: [{ id: 'home', name: '家' }], revision: 6 }
+  const draft = { revision: 6, config: { layers: [{ id: AI_LAYER }], devices: [
+    { id: 'phone', layers: ['one', AI_LAYER, 'two'] }, { id: 'pad', layers: ['two', 'one'] },
+  ] } as Config }
+  it('uses one active source at a time, without merging tokens, built-in grants or disabled sources', () => {
+    expect(readiness({ ...mcp, settings: { ...mcp.settings, mcpEnabled: false } }, '', draft).sources).toEqual([])
+    const first = readiness(mcp, '', draft)
+    expect(first.sources.map((s) => s.id)).toEqual(['r', 'w'])
+    expect(first.source?.id).toBe('r')
+    expect(first.canDiagnose).toBe(true)
+    expect(first.canPropose).toBe(false)
+    expect(first.rows[0]).toMatchObject({ traffic: true, submit: false, ai: true })
+    const second = readiness(mcp, 'w', draft)
+    expect(second.rows.map((r) => [r.traffic, r.submit])).toEqual([[false, false], [false, true]])
+    expect(second.uncovered.map((d) => d.id)).toEqual(['phone'])
+    expect(second.canPropose).toBe(false)
+    expect(second.canSubmit).toBe(true) // manual rule scope is checked per proposal
+    const builtin = readiness({ ...mcp, settings: { ...settings, mcpEnabled: true } }, 'builtin', draft)
+    expect(builtin.canPropose).toBe(true)
+    expect(builtin.rows[1].submit).toBe(false)
+  })
+  it('grants whole-instance traffic only on current instances, never device or shared-layer rights', () => {
+    const token = { ...write, scope: { ...scope, allTraffic: true, devices: [] } }
+    const state = readiness({ ...mcp, tokens: [token] }, '', draft)
+    expect(state.rows.every((row) => row.traffic && !row.submit)).toBe(true)
+    expect(state.uncovered).toHaveLength(1)
+    expect(state.canPropose).toBe(false)
+    expect(readiness({ ...mcp, tokens: [token], instances: [] }, '', draft).rows[0].traffic).toBe(false)
+  })
+  it('compares against published membership and only stages one binding, preserving layer order', () => {
+    const next = editBinding(mcp, draft, 'pad')
+    expect(next.layers).toBe(draft.config.layers)
+    expect(next.devices[0]).toBe(draft.config.devices[0])
+    expect(next.devices[1].layers).toEqual(['two', 'one', AI_LAYER])
+    const off = editBinding(mcp, draft, 'phone')
+    expect(off.devices[0].layers).toEqual(['one', 'two'])
+    const dirty = { ...mcp, dirty: true }
+    expect(readiness(dirty, 'r', { ...draft, config: next }).rows[1]).toMatchObject({ ai: false, pending: '待启用' })
+    expect(readiness(dirty, 'r', { ...draft, config: off }).rows[0]).toMatchObject({ ai: true, pending: '待停用' })
+    expect(readiness(dirty, 'r', draft).canEdit).toBe(false)
+    expect(() => editBinding(dirty, draft, 'phone')).toThrow()
+    expect(() => editBinding(mcp, { ...draft, revision: 7 }, 'phone')).toThrow()
+    expect(() => editBinding(mcp, draft, 'removed')).toThrow()
+  })
+  it('fails closed on unknown binding, missing or stale draft and unpublished configuration', () => {
+    const unknown = { ...mcp, devices: [devices[0], { id: 'pad', name: '平板' }] }
+    expect(readiness(unknown, '', draft).rows[1].ai).toBeUndefined()
+    for (const state of [unknown, { ...mcp, version: 0 }, { ...mcp, revision: 7 }]) {
+      expect(readiness(state, '', draft).canEdit).toBe(false)
+      expect(() => editBinding(state, draft, 'pad')).toThrow()
+    }
+    expect(readiness(mcp, '', undefined).canEdit).toBe(false)
+    expect(readiness({ ...unknown, settings }, '', draft).canPropose).toBe(false)
+  })
+  it('rejects concurrent changes before writing and uses only the revision-bound draft endpoints', async () => {
+    const status = { dirty: false, revision: 6, version: 3 }
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      for (const changed of [{ dirty: true }, { revision: 7 }, { version: 4 }]) {
+        fetch.mockResolvedValueOnce(Response.json({ ...status, ...changed }))
+        await expect(stageBindings(mcp, draft, ['phone'])).rejects.toThrow('已变化')
+      }
+      queries.setQueryData(['draft'], { ...draft, revision: 7 })
+      fetch.mockResolvedValueOnce(Response.json(status))
+      await expect(stageBindings(mcp, draft, ['phone'])).rejects.toThrow('已变化')
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('/api/status'))
+      queries.setQueryData(['draft'], draft)
+      fetch.mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(Response.json({ revision: 7 }))
+      await expect(stageBindings(mcp, draft, ['phone'])).resolves.toBe(true)
+      expect(fetch).toHaveBeenLastCalledWith('/api/draft', { method: 'PUT', body: JSON.stringify({ revision: 6, config: editBinding(mcp, draft, 'phone') }) })
+      const before = { ...mcp, layer: false, devices: [devices[1]] }
+      const initial = { revision: 6, config: { ...draft.config, layers: [], devices: [draft.config.devices[1]] } }
+      fetch.mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(Response.json({}))
+      await expect(stageBindings(before, initial, ['pad'])).resolves.toBe(true)
+      expect(fetch).toHaveBeenLastCalledWith('/api/ai/layer', { method: 'POST', body: JSON.stringify({ devices: ['pad'], revision: 6 }) })
+      expect(fetch).toHaveBeenCalledTimes(8)
+    } finally {
+      queries.clear()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('policy progress', () => {
+  const lines = [{ id: 'a', name: '主力' }, { id: 'b', name: '备用' }]
+  const policy = { version: 3, global: '下载', lines: { a: '视频', b: '网页' } }
+  it('puts missing items first and rejects stale lines and unconfirmed copies', () => {
+    const missing = policyProgress(lines, { ...policy, lines: { a: '视频', b: '  ' } })
+    expect(missing.items.map((item) => item.label)).toEqual(['备用 · b', '全局策略', '主力 · a'])
+    expect(missing).toMatchObject({ done: 2, ready: false })
+    expect(policyProgress(lines, { ...policy, global: ' ' }).ready).toBe(false)
+    expect(policyProgress(lines, { ...policy, version: 0 }).ready).toBe(false)
+    expect(policyProgress(lines, { ...policy, lines: { ...policy.lines, old: '旧' } })).toMatchObject({ ready: false, stale: ['old'] })
+    expect(policyProgress(lines, policy).ready).toBe(true)
+  })
+  it('confirms before a suggestion overwrites unsaved text, not for identical content', () => {
+    const edited = { ...policy, lines: { ...policy.lines, b: '新用途' } }
+    const suggestion = { ...policy, version: 0, global: '先走备用' }
+    expect(replacesEdits(policy, policy, suggestion)).toBe(false)
+    expect(replacesEdits(policy, edited, suggestion)).toBe(true)
+    expect(replacesEdits(policy, edited, { ...edited, version: 0 })).toBe(false)
+    expect(replacesEdits(policy, { ...policy, global: '新' }, suggestion)).toBe(true)
   })
 })

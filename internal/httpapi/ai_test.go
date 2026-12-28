@@ -44,6 +44,44 @@ func aiSetup(t *testing.T, change ...func(*Options)) *env {
 	e.want(200, e.do("POST", "/api/publish", aiMap{"revision": d.Revision}))
 	return e
 }
+
+func TestAIStatePublishedMembership(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	e.publish()
+	check := func(enabled, dirty bool) {
+		t.Helper()
+		state := aiGet(e)
+		device := state["devices"].([]any)[0].(aiMap)
+		if device["id"] != "d1" || device["ai"] != enabled || state["dirty"] != dirty {
+			t.Fatalf("wrong published device: %v, dirty: %v", device, state["dirty"])
+		}
+		if _, ok := state["lines"].([]any)[0].(aiMap)["ai"]; ok {
+			t.Fatal("device membership leaked into line options")
+		}
+	}
+	check(false, false)
+	draft := func() draftReply { return decode[draftReply](t, e.want(200, e.do("GET", "/api/draft", nil))) }
+	rev := draft().Revision
+	if aiGet(e)["revision"] != float64(rev) {
+		t.Fatal("workspace is missing the draft revision")
+	}
+	e.want(409, e.do("POST", "/api/ai/layer", aiMap{"devices": []string{"d1"}, "revision": rev - 1}))
+	check(false, false)
+	aiPost(e, "layer", aiMap{"devices": []string{"d1"}, "revision": rev})
+	check(false, true)
+	e.want(200, e.do("POST", "/api/publish", aiMap{"revision": draft().Revision}))
+	check(true, false)
+	d := draft()
+	d.Config["devices"].([]any)[0].(aiMap)["layers"] = []string{}
+	saved := decode[draftReply](t, e.want(200, e.do("PUT", "/api/draft", d)))
+	check(true, true)
+	e.want(200, e.do("POST", "/api/publish", aiMap{"revision": saved.Revision}))
+	check(false, false)
+	if aiGet(e)["layer"] != true {
+		t.Fatal("disabling the binding removed the layer")
+	}
+}
 func TestAIAccess(t *testing.T) {
 	e := aiSetup(t)
 	state := aiGet(e)

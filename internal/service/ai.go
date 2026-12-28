@@ -16,6 +16,11 @@ const AILayerID = routing.LayerID
 // PrepareAILayer is a human-only operation. It never publishes a draft or
 // accepts rules from the caller. Device opt-out uses the normal draft editor.
 func (s *Service) PrepareAILayer(devices []string) error {
+	return s.PrepareAILayerAt(devices, nil)
+}
+
+// PrepareAILayerAt also checks the revision displayed by the workspace, when supplied.
+func (s *Service) PrepareAILayerAt(devices []string, expected *int64) error {
 	cfg, rev, err := s.Draft()
 	if err != nil {
 		return err
@@ -24,7 +29,7 @@ func (s *Service) PrepareAILayer(devices []string) error {
 	if err != nil {
 		return err
 	}
-	if base == 0 || dirty(cfg, rev, pub, base) {
+	if base == 0 || (expected != nil && *expected != rev) || dirty(cfg, rev, pub, base) {
 		return store.ErrConflict
 	}
 	if len(devices) == 0 {

@@ -24,6 +24,11 @@ type aiOption struct {
 	Name string `json:"name"`
 }
 
+type aiDevice struct {
+	aiOption
+	AI bool `json:"ai"`
+}
+
 func (s *server) aiState(w http.ResponseWriter, r *http.Request) error {
 	if s.ai == nil {
 		return aiUnavailable
@@ -36,21 +41,26 @@ func (s *server) aiState(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	_, changed, err := s.Service.AIRevision()
+	revision, changed, err := s.Service.AIRevision()
 	if err != nil {
 		return err
 	}
 	out := struct {
 		assistant.State
-		Devices   []aiOption `json:"devices"`
+		Devices   []aiDevice `json:"devices"`
 		Lines     []aiOption `json:"lines"`
 		Instances []aiOption `json:"instances"`
 		Layer     bool       `json:"layer"`
 		Dirty     bool       `json:"dirty"`
 		Version   int64      `json:"version"`
-	}{State: state, Devices: []aiOption{}, Lines: []aiOption{}, Instances: []aiOption{}, Layer: slices.ContainsFunc(cfg.Layers, func(l model.Layer) bool { return l.ID == service.AILayerID }), Dirty: changed, Version: base}
+		Revision  int64      `json:"revision"`
+	}{
+		State: state, Devices: []aiDevice{}, Lines: []aiOption{}, Instances: []aiOption{},
+		Layer: slices.ContainsFunc(cfg.Layers, func(l model.Layer) bool { return l.ID == service.AILayerID }),
+		Dirty: changed, Version: base, Revision: revision,
+	}
 	for _, d := range cfg.Devices {
-		out.Devices = append(out.Devices, aiOption{d.ID, d.Name})
+		out.Devices = append(out.Devices, aiDevice{aiOption{d.ID, d.Name}, slices.Contains(d.Layers, service.AILayerID)})
 	}
 	for _, l := range cfg.Lines {
 		out.Lines = append(out.Lines, aiOption{l.ID, l.Name})
@@ -136,11 +146,14 @@ func (s *server) aiAction(w http.ResponseWriter, r *http.Request) error {
 		id, err = s.ai.Start(assistant.Run{Prompt: in.Prompt, Kind: in.Kind, Previous: in.Previous, Proposal: in.Proposal})
 		out = map[string]string{"id": id}
 	case "layer":
-		var in struct{ Devices []string }
+		var in struct {
+			Devices  []string
+			Revision *int64
+		}
 		if err = readStats(w, r, &in); err != nil {
 			return err
 		}
-		err = s.Service.PrepareAILayer(in.Devices)
+		err = s.Service.PrepareAILayerAt(in.Devices, in.Revision)
 	case "reset-layer":
 		var in struct {
 			Revision int64
