@@ -48,7 +48,10 @@ var (
 	errScope  = errors.New("没有可用的授权设备，或共享层超出授权范围，请使用单独的层或扩大授权")
 	errRules  = errors.New("规则解析或引用校验失败，请先检查已发布配置")
 	errUnsafe = errors.New("不能修改或绕过拦截、默认或兜底规则，或无法确认变更范围")
-	errManual = errors.New("涉及人工规则的变更必须单独提出并审批")
+
+	ErrManualBatch     = errors.New("涉及人工规则的变更必须单独提出并审批")
+	ErrAILayerDisabled = errors.New("授权设备未启用已发布的 AI 专用层")
+
 	idPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 )
@@ -100,7 +103,7 @@ func checkChanges(cfg model.Config, changes []Change) (int, error) {
 	for _, c := range changes {
 		if strings.HasPrefix(c.Action, "manual_") {
 			if len(changes) != 1 {
-				return -1, errManual
+				return -1, ErrManualBatch
 			}
 			layer = ""
 			for _, l := range cfg.Layers {
@@ -127,6 +130,9 @@ func checkChanges(cfg model.Config, changes []Change) (int, error) {
 	}
 	at := slices.IndexFunc(cfg.Layers, func(l model.Layer) bool { return layer != "" && l.ID == layer && l.Feed == nil })
 	if at < 0 {
+		if layer == LayerID {
+			return -1, ErrAILayerDisabled
+		}
 		return -1, errChange
 	}
 	return at, nil
@@ -199,15 +205,21 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 		return model.Config{}, Result{}, err
 	}
 	var affected []model.Device
+	outsideScope := false
 	for _, d := range cfg.Devices {
 		if slices.Contains(d.Layers, cfg.Layers[at].ID) {
 			if !idPattern.MatchString(d.ID) || !slices.Contains(devices, d.ID) {
-				return model.Config{}, Result{}, errScope
+				outsideScope = true
+				continue
 			}
 			affected = append(affected, d)
 		}
 	}
-	if len(affected) == 0 {
+	// Do not reveal whether devices outside the grant have enabled this layer.
+	if len(affected) == 0 && cfg.Layers[at].ID == LayerID {
+		return model.Config{}, Result{}, ErrAILayerDisabled
+	}
+	if len(affected) == 0 || outsideScope {
 		return model.Config{}, Result{}, errScope
 	}
 	var before []snapshot
@@ -260,7 +272,7 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 		}
 	}
 	if result.Manual && len(changes) != 1 {
-		return model.Config{}, Result{}, errManual
+		return model.Config{}, Result{}, ErrManualBatch
 	}
 	return next, result.Result, nil
 }

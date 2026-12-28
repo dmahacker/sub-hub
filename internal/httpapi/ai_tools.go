@@ -36,16 +36,16 @@ func aiTools(write bool) []airuntime.Tool {
 		"action": schema{"type": "string", "enum": []string{"set", "remove", "manual_add", "manual_remove", "manual_target", "manual_move"}},
 		"domain": text, "line": text, "layer": text, "section": text, "before": text, "category": text}, "action")}
 	tools := []airuntime.Tool{
-		{Name: "get_routing", Description: "读取已发布线路、所授权设备的规则和确认的策略。使用此处的引用，勿猜测标识。", InputSchema: object(schema{})},
+		{Name: "get_routing", Description: "读取已发布线路、授权设备规则和策略。routing.devices[].ai 表示设备是否启用 AI 专用层；policy.version=0 表示策略未确认。使用返回的引用，勿猜测标识。", InputSchema: object(schema{})},
 		{Name: "query_traffic", Description: "按单一维度分组查询授权内统计。默认最近7天（授权不足7天则取授权范围），建议省略 from/to、instances 和 timezone；指定时用整分钟 RFC3339、授权实例 ID 和 IANA 时区。limit 默认30，最多100；filters 使用行 key 数组。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": limit, "offset": schema{"type": "integer", "minimum": 0}, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
 		{Name: "explain_route", Description: "解释指定订阅设备下完整域名的命中路径。", InputSchema: object(schema{"domain": text, "device": text}, "domain", "device")},
 		{Name: "list_versions", Description: "查询授权时间窗内包含授权设备的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
-		{Name: "simulate_changes", Description: "模拟，不能发布。set: domain + line(线路ID或direct)，remove: domain。手写规则每次仅一个操作：manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
+		{Name: "simulate_changes", Description: "仅模拟，不发布。先查 get_routing：set/remove 要求目标设备 ai=true，且授权覆盖该层全部设备。set: domain + line(线路ID或direct)，remove: domain。涉及人工规则（含 explain_route 返回 manual=true 的覆盖）须逐条模拟。manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
 	}
 	if write {
 		tools = append(tools,
 			airuntime.Tool{Name: "suggest_policy", Description: "提议全局策略和每条线路的用途（lines 为线路 ID 到说明的映射），不能自行确认。", InputSchema: object(schema{"global": text, "lines": schema{"type": "object", "additionalProperties": text}}, "global", "lines")},
-			airuntime.Tool{Name: "propose_changes", Description: "提交已模拟的待审分流变更。reason 写明时间窗、证据、策略依据及局限，risk 写明风险。手写规则单独提交。", InputSchema: object(schema{"changes": changes, "title": text, "reason": text, "risk": text}, "changes", "title", "reason", "risk")})
+			airuntime.Tool{Name: "propose_changes", Description: "提交已用 simulate_changes 模拟的待审变更，不发布。须先由用户确认覆盖当前全部线路的策略（get_routing 的 policy.version 非 0）。set/remove 要求目标设备 ai=true；涉及人工规则（含覆盖）须逐条提交。reason 写明时间窗、证据、策略依据及局限，risk 写明风险。", InputSchema: object(schema{"changes": changes, "title": text, "reason": text, "risk": text}, "changes", "title", "reason", "risk")})
 	}
 	return tools
 }
@@ -212,6 +212,12 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		next, res, err := routing.Preview(cfg, a.Scope.Devices, in.Changes, s.Service.AIResolve)
 		if err != nil {
+			switch err {
+			case routing.ErrAILayerDisabled:
+				return nil, aitrace.New("ai_layer")
+			case routing.ErrManualBatch:
+				return nil, aitrace.New("manual")
+			}
 			return nil, err
 		}
 		if name == "simulate_changes" {

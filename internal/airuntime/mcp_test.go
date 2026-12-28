@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"subhub/internal/aitrace"
 )
 
 func mcpRequest(t *testing.T, body string, call Call) *httptest.ResponseRecorder {
@@ -116,6 +119,25 @@ func TestMCPRedactsToolErrors(t *testing.T) {
 	})
 	if w.Code != 200 || strings.Contains(w.Body.String(), "private") || !strings.Contains(w.Body.String(), `"isError":true`) {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestMCPOnlyForwardsControlledDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("private: %w", aitrace.New("policy")), "POLICY_NOT_CONFIRMED:"},
+		{errors.Join(errors.New("private"), aitrace.New("policy")), "工具调用失败"},
+		{errors.New("POLICY_NOT_CONFIRMED: private"), "工具调用失败"},
+	} {
+		w := mcpRequest(t, lookupRequest, func(context.Context, string, json.RawMessage) (any, error) {
+			return "private result", tc.err
+		})
+		body := w.Body.String()
+		if !strings.Contains(body, `"isError":true`) || !strings.Contains(body, tc.want) || strings.Contains(body, "private") {
+			t.Errorf("expected %s without private data: %s", tc.want, body)
+		}
 	}
 }
 

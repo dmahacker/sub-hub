@@ -80,6 +80,12 @@ hub.example.com {
 5. 发布不等于客户端已采用。查看生成状态、拉取和后续实际路径；没有足够证据时效果仍待观察。
 
 外部 Agent 使用 Streamable HTTP 接入 `https://hub.example.com/mcp`，在 AI 工作台创建独立令牌，选择只读或允许提案，并限定范围。客户端设置 `Authorization: Bearer <令牌>`，不用网页登录凭据。令牌只显示一次，丢失请撤销重建。远程必须使用 HTTPS，并按上文配置可信反向代理；本机回环直连允许 HTTP。工具包括 `get_routing`、`query_traffic`、`explain_route`、`list_versions`、`simulate_changes`，有提交权限时另有 `suggest_policy`、`propose_changes`。
+
+外部 Agent 先用 `get_routing` 检查已发布配置。模拟或提交失败时，查看 MCP `isError: true` 返回的文本前缀：
+
+- `AI_LAYER_DISABLED`：`set` / `remove` 需要目标设备 `ai: true`。请为设备启用 AI 专用层并发布草稿，令牌须覆盖该层所有设备。
+- `MANUAL_CHANGE_REQUIRES_SINGLE`：人工规则和覆盖人工规则的精确域名例外都要逐条模拟、提交、审批。每次 `changes` 只传一项。
+- `POLICY_NOT_CONFIRMED`：策略未确认（`policy.version` 为 0）或已不适用。请在 AI 工作台确认覆盖当前全部线路的策略，再提交提案。模拟不要求确认策略。
 ## 备份与恢复
 
 数据库里有明文机场链接、节点密码、设备链接和已保存的模型 API Key。配置备份还可能包含策略、对话及提案中的域名和分析摘要；请妥善保管。分析记录默认保留 35 天。清除本地分析不会删除已发布的规则、已有备份或已经发给模型的数据。恢复旧备份后请重新核对 MCP 令牌、定时任务和授权范围。

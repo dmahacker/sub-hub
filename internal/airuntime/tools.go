@@ -53,9 +53,27 @@ func allowsTool(tools []Tool, name string) bool {
 	return false
 }
 
-// Both transports validate the name and arguments before calling invoke.
+// MCP exposes only allowlisted diagnostics, never the tool's error or wrapper text.
 func invoke(ctx context.Context, call Call, name string, args json.RawMessage) (string, error) {
-	return invokeTool(ctx, call, name, args, false)
+	result, err := invokeTool(ctx, call, name, args, true)
+	if err == nil {
+		return result, nil
+	}
+	safe := aitrace.Controlled(err)
+	var code string
+	switch safe {
+	case aitrace.New("policy"):
+		code = "POLICY_NOT_CONFIRMED"
+	case aitrace.New("ai_layer"):
+		code = "AI_LAYER_DISABLED"
+	case aitrace.New("manual"):
+		code = "MANUAL_CHANGE_REQUIRES_SINGLE"
+	case nil, aitrace.New("tool"):
+		return "", errors.New("工具调用失败")
+	default:
+		return "", safe
+	}
+	return "", errors.New(code + ": " + safe.Error())
 }
 
 func invokeTool(ctx context.Context, call Call, name string, args json.RawMessage, traced bool) (string, error) {
