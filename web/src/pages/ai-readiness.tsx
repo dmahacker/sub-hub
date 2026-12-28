@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function Readiness({ data, state, draft, select, policy }: Props) {
-  const [access, setAccess] = useState<AccessTarget>()
+  const [access, setAccess] = useState<{ target: AccessTarget; focusDevice?: string }>()
   const { source, sources, rows } = state
   const { done, items, ready } = state.policy
   const builtin = source?.id === 'builtin'
@@ -27,16 +27,16 @@ export function Readiness({ data, state, draft, select, policy }: Props) {
     <header className="inline">
       {source ? <>
         <Select label="诊断来源" value={source.id} options={sources.map((s) => ({ value: s.id, label: s.name }))} onChange={select} />
-        <Button kind="quiet" onClick={() => setAccess(builtin ? 'grant' : 'token')}>{builtin ? '调整授权' : '新建令牌'}</Button>
+        <Button kind="quiet" onClick={() => setAccess({ target: builtin ? 'grant' : 'token' })}>{builtin ? '调整授权' : '新建令牌'}</Button>
       </> : <>
-        <Button onClick={() => setAccess('builtin')}>接入内置 AI</Button>
-        <Button onClick={() => setAccess(data.settings.mcpEnabled ? 'token' : 'mcp')}>接入 MCP</Button>
+        <Button onClick={() => setAccess({ target: 'builtin' })}>接入内置 AI</Button>
+        <Button onClick={() => setAccess({ target: data.settings.mcpEnabled ? 'token' : 'mcp' })}>接入 MCP</Button>
       </>}
       <span className="grow" />
       <span className="small">策略 {done}/{items.length}</span>
       <Button kind={ready ? 'quiet' : 'primary'} onClick={policy}>{ready ? '已确认 · 编辑' : done < items.length ? '补全缺项' : '核对策略'}</Button>
     </header>
-    <Capabilities data={data} state={state} fix={() => setAccess(builtin ? 'devices' : 'token')} />
+    <Capabilities data={data} state={state} fix={() => setAccess({ target: builtin ? 'grant' : 'token', focusDevice: state.uncovered[0].id })} />
     {source && !!rows.length && <table className="ai-devices" aria-label={`${source.name} 的设备权限`}>
       <thead><tr><th>设备</th><th>流量权限</th><th>提交权限</th><th>AI 规则</th></tr></thead>
       <tbody>{rows.map((row) => <DeviceRow key={row.id} row={row} whole={source.scope.allTraffic}
@@ -44,7 +44,7 @@ export function Readiness({ data, state, draft, select, policy }: Props) {
     </table>}
     {source && !!data.version && !rows.length && <Link to="/devices">添加设备</Link>}
     {data.dirty && <p className="hint" role="status">草稿待发布 · 请在页面下方「查看改动并发布」</p>}
-    {access && <AccessPanel data={data} target={access} close={() => setAccess(undefined)} />}
+    {access && <AccessPanel data={data} {...access} close={() => setAccess(undefined)} />}
   </section>
 }
 

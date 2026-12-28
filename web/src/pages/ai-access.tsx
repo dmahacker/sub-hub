@@ -1,5 +1,5 @@
 import { Check, Copy, KeyRound } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { editSettings, scopeText, settingsBody, type Named, type Scope, type Token, type Workspace } from '../lib/ai'
 import { aiPost, stageBindings } from '../lib/ai-api'
@@ -32,33 +32,32 @@ export function Access({ data }: { data: Workspace }) {
 // A change to the other switch must not reset unsaved model edits or API keys.
 const modelKey = ({ settings }: Workspace) => JSON.stringify({ ...settings, mcpEnabled: undefined })
 
-export type AccessTarget = 'builtin' | 'grant' | 'devices' | 'mcp' | 'token'
-export function AccessPanel({ data, target, close }: { data: Workspace; target: AccessTarget; close: () => void }) {
+export type AccessTarget = 'builtin' | 'grant' | 'mcp' | 'token'
+export function AccessPanel({ data, target, close, focusDevice }: { data: Workspace; target: AccessTarget; close: () => void; focusDevice?: string }) {
   const focus = useCallback((box: HTMLDivElement | null) => {
-    const grant = (target === 'grant' || target === 'devices') && box?.querySelector<HTMLInputElement>(
-      target === 'devices' ? '[aria-label="订阅设备"] input:not(:checked)' : '[role="group"] input:not(:checked)',
-    )
-    const field = grant || box?.querySelector<HTMLInputElement>('input')
+    if (!box || focusDevice) return
+    const grant = target === 'grant' && box.querySelector<HTMLInputElement>('[role="group"] input:not(:checked)')
+    const field = grant || box.querySelector<HTMLInputElement>('input')
     field?.focus()
-  }, [target])
-  if (target === 'token' && data.settings.mcpEnabled) return <IssueToken data={data} close={close} />
+  }, [target, focusDevice])
+  if (target === 'token' && data.settings.mcpEnabled) return <IssueToken data={data} close={close} focusDevice={focusDevice} />
   const model = target !== 'mcp' && target !== 'token'
   return <Dialog title={model ? '内置 AI 授权' : '接入 MCP'} onClose={close}>
     <div ref={focus} className="stack">
       <TrustNotice />
-      {model ? <ModelSettings key={modelKey(data)} data={data} onSaved={close} /> : <MCPSettings key={String(data.settings.mcpEnabled)} data={data} />}
+      {model ? <ModelSettings key={modelKey(data)} data={data} onSaved={close} focusDevice={focusDevice} /> : <MCPSettings key={String(data.settings.mcpEnabled)} data={data} />}
     </div>
   </Dialog>
 }
 
-function Selection({ label, list, selected, onChange }: { label: string; list: Named[]; selected: string[]; onChange: (ids: string[]) => void }) {
+function Selection({ label, list, selected, onChange, focusId }: { label: string; list: Named[]; selected: string[]; onChange: (ids: string[]) => void; focusId?: string }) {
   const missing = selected.filter((id) => !list.some((n) => n.id === id))
   return (
     <div className="field" role="group" aria-label={label}>
       <span className="label">{label} · 已选 {selected.length}</span>
       <div className="inline break">
         {!list.length && <p className="muted small">暂无可选项</p>}
-        {list.map(({ id, name }) => <Checkbox key={id} checked={selected.includes(id)} onChange={(on) => onChange(on ? [...selected, id] : selected.filter((v) => v !== id))}>
+        {list.map(({ id, name }) => <Checkbox key={id} autoFocus={id === focusId} checked={selected.includes(id)} onChange={(on) => onChange(on ? [...selected, id] : selected.filter((v) => v !== id))}>
           {name} <span className="muted small">{id}</span>
         </Checkbox>)}
         {missing.map((id) => <Checkbox key={id} checked onChange={() => onChange(selected.filter((v) => v !== id))}><span className="warn-text">已失效：{id}</span></Checkbox>)}
@@ -67,11 +66,11 @@ function Selection({ label, list, selected, onChange }: { label: string; list: N
   )
 }
 
-function Authorization({ data, value, onChange }: { data: Workspace; value: Scope; onChange: (scope: Scope) => void }) {
+function Authorization({ data, value, onChange, focusDevice }: { data: Workspace; value: Scope; onChange: (scope: Scope) => void; focusDevice?: string }) {
   return (
     <div className="stack">
       <Selection label="统计实例" list={data.instances} selected={value.instances} onChange={(instances) => onChange({ ...value, instances })} />
-      <Selection label="订阅设备" list={data.devices} selected={value.devices} onChange={(devices) => onChange({ ...value, devices })} />
+      <Selection label="订阅设备" focusId={focusDevice} list={data.devices} selected={value.devices} onChange={(devices) => onChange({ ...value, devices })} />
       <TextField type="number" min={1} max={35} required label="最长回看天数（1–35）" value={value.days || ''} onChange={(v) => onChange({ ...value, days: Number(v) })} />
       <Checkbox checked={value.allTraffic} onChange={(allTraffic) => onChange({ ...value, allTraffic })}>额外授权整实例流量（包括未归属到设备的记录）</Checkbox>
       <p className="hint">不选不代表全部。默认只读所选设备的统计；不授权实例时无法查看流量。<Link to="/settings/collectors">管理采集实例</Link></p>
@@ -90,7 +89,7 @@ async function saveSettings(body: ReturnType<typeof settingsBody>, saving: Setti
   }
 }
 
-function ModelSettings({ data, saving, onSaved }: SettingsProps & { onSaved?: () => void }) {
+function ModelSettings({ data, saving, onSaved, focusDevice }: SettingsProps & { onSaved?: () => void; focusDevice?: string }) {
   const [form, setForm] = useState(() => editSettings(data.settings))
   const [models, setModels] = useState<string[]>([])
   const change = (fields: Partial<typeof form>) => setForm({ ...form, ...fields })
@@ -122,7 +121,7 @@ function ModelSettings({ data, saving, onSaved }: SettingsProps & { onSaved?: ()
           <Button disabled={!form.baseUrl || !form.model} onClick={() => void submit('test')}>测试连接</Button>
         </div>
         <h3 className="ai-divider">内置 AI 可查看的范围</h3>
-        <Authorization data={data} value={form.scope} onChange={(scope) => change({ scope })} />
+        <Authorization data={data} focusDevice={focusDevice} value={form.scope} onChange={(scope) => change({ scope })} />
         <div className="ai-divider"><Checkbox disabled={!form.enabled} checked={form.schedule} onChange={(schedule) => change({ schedule })}>每天自动分析，只生成待审建议</Checkbox></div>
         {form.schedule && <div className="fields">
           <TextField required type="time" label="运行时间" value={form.time} onChange={(time) => change({ time })} />
@@ -146,19 +145,24 @@ function MCPSettings({ data, saving }: SettingsProps) {
       <Button busy={busy} kind="primary" onClick={() => void save()}>{enabled ? '启用 MCP' : '关闭 MCP'}</Button>
       {!enabled && <span className="hint">关闭后相关待审提案失效</span>}
     </div>}
-    {enabled && data.settings.mcpEnabled && <Tokens data={data} />}
+    <Tokens data={data} canIssue={enabled && data.settings.mcpEnabled} />
   </section>
 }
 
-function Tokens({ data }: { data: Workspace }) {
+function Tokens({ data, canIssue }: { data: Workspace; canIssue: boolean }) {
   const [create, setCreate] = useState(false)
   const [revoke, setRevoke] = useState<Token>()
   const [remove] = useAction(async () => { await aiPost('revoke', { id: revoke?.id }); toast({ text: '令牌已撤销' }) })
+  if (!canIssue && !data.tokens.length) return null
   return (
     <div className="stack">
-      <header className="inline"><h2 className="grow">MCP 令牌</h2><Button onClick={() => setCreate(true)}><KeyRound size={15} aria-hidden />新建令牌</Button></header>
-      <p className="break">Streamable HTTP · <code>{globalThis.location?.origin}/mcp</code></p>
-      <p className="hint">远程接入必须使用 HTTPS。每个客户端使用独立的 Bearer 令牌。</p>
+      <header className="inline"><h2 className="grow">MCP 令牌</h2>
+        {canIssue && <Button onClick={() => setCreate(true)}><KeyRound size={15} aria-hidden />新建令牌</Button>}
+      </header>
+      {canIssue ? <>
+        <p className="break">Streamable HTTP · <code>{globalThis.location?.origin}/mcp</code></p>
+        <p className="hint">远程接入必须使用 HTTPS。每个客户端使用独立的 Bearer 令牌。</p>
+      </> : <p className="hint">关闭 MCP 不会撤销令牌，重新启用后未撤销的令牌仍可使用。</p>}
       {data.tokens.map((t) => (
         <article key={t.id} className="stack ai-divider">
           <div className="inline"><strong className="grow break">{t.name}</strong><span className="tag">{t.write ? '可提交提案' : '只读'}</span>
@@ -173,28 +177,38 @@ function Tokens({ data }: { data: Workspace }) {
           })}
         </article>
       ))}
-      {create && <IssueToken data={data} close={() => setCreate(false)} />}
+      {canIssue && create && <IssueToken data={data} close={() => setCreate(false)} />}
       {revoke && <FormDialog title="撤销令牌？" description={`“${revoke.name}”将无法再连接，相关待审提案可能失效。`} danger submit="撤销令牌" onClose={() => setRevoke(undefined)} onSubmit={remove} />}
     </div>
   )
 }
 
-function IssueToken({ data, close }: { data: Workspace; close: () => void }) {
+function IssueToken({ data, close, focusDevice }: { data: Workspace; close: () => void; focusDevice?: string }) {
+  const issuing = useRef(false)
   const [secret, setSecret] = useState('')
   const [name, setName] = useState('')
   const [scope, setScope] = useState<Scope>({ instances: [], devices: [], days: 7, allTraffic: false })
   const [write, setWrite] = useState(false)
-  const [issue] = useAction(async () => {
+  const [issue, busy] = useAction(async () => {
     const { token } = await aiPost<{ token: string }>('token', { name: name.trim(), scope, write })
     setSecret(token)
   })
   if (secret) return <Secret token={secret} close={close} />
-  // Success replaces the form with the one-time secret instead of closing the panel.
+  // Keep the form mounted until the one-time secret takes over, including same-tick dismissals.
+  async function submit() {
+    if (issuing.current) return false
+    issuing.current = true
+    if (!(await issue())) issuing.current = false
+    return false
+  }
   return (
-    <FormDialog title="新建 MCP 令牌" description="客户端能读取授权内的完整域名。默认只读，允许提交也不能审批或发布。" disabled={!name.trim()} submit="签发令牌" onSubmit={async () => { await issue(); return false }} onClose={close}>
-      <TextField label="客户端名称" required autoFocus value={name} onChange={setName} />
-      <Authorization data={data} value={scope} onChange={setScope} />
-      <Checkbox checked={write} onChange={setWrite}>允许提交策略草案和分流提案</Checkbox>
+    <FormDialog title="新建 MCP 令牌" description="客户端能读取授权内的完整域名。默认只读，允许提交也不能审批或发布。"
+      disabled={busy || !name.trim()} submit="签发令牌" onSubmit={submit} onClose={() => { if (!issuing.current) close() }}>
+      <div className="stack" inert={busy}>
+        <TextField label="客户端名称" required autoFocus={!focusDevice} value={name} onChange={setName} />
+        <Authorization data={data} focusDevice={focusDevice} value={scope} onChange={setScope} />
+        <Checkbox checked={write} onChange={setWrite}>允许提交策略草案和分流提案</Checkbox>
+      </div>
     </FormDialog>
   )
 }

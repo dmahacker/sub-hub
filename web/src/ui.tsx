@@ -44,12 +44,12 @@ export function TextField({ label, hint, onChange, ...rest }: InputProps) {
   )
 }
 
-export function Checkbox({ checked, onChange, children, label, disabled }: {
-  checked: boolean; onChange: (v: boolean) => void; children?: ReactNode; label?: string; disabled?: boolean
+export function Checkbox({ checked, onChange, children, label, disabled, autoFocus }: {
+  checked: boolean; onChange: (v: boolean) => void; children?: ReactNode; label?: string; disabled?: boolean; autoFocus?: boolean
 }) {
   return (
     <label className={`check ${children ? '' : 'bare'}`}>
-      <input type="checkbox" checked={checked} disabled={disabled} aria-label={label} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} autoFocus={autoFocus} aria-label={label} onChange={(e) => onChange(e.target.checked)} />
       <span className="box" aria-hidden><Check size={12} strokeWidth={3} /></span>
       {children && <span>{children}</span>}
     </label>

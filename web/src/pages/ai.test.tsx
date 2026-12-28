@@ -5,10 +5,12 @@ import { expect, it, vi } from 'vitest'
 import * as aiApi from '../lib/ai-api'
 import * as ui from '../ui'
 import { workspace, type Run, type Workspace } from '../lib/ai'
+import { readiness } from '../lib/ai-readiness'
 import { AI_LAYER } from '../lib/layers'
 import * as notifications from '../lib/toast'
 import type { Draft, Problem, View } from '../lib/types'
 import { AIPage } from './ai'
+import { AccessPanel } from './ai-access'
 import { RetryRunDialog } from './ai-run'
 import { Problems } from './traffic'
 
@@ -111,6 +113,69 @@ it('collapses inactive access forms and shows device grants on active token card
   const open = render(<AIPage />, { tokens }, '/ai?tab=access')
   for (const text of ['手机', '流量权限', '提交权限', '新建令牌', '撤销']) expect(open).toContain(text)
   expect(open).not.toContain('API Key')
+})
+
+it('keeps existing MCP tokens visible and revocable without re-enabling access', () => {
+  const tokens = [{ id: 'old-id', name: '旧客户端', scope, write: false }]
+  const html = render(<AIPage />, { tokens, settings: { ...data.settings, mcpEnabled: false } }, '/ai?tab=access')
+  expect(html).toContain('aria-label="撤销 旧客户端"')
+  for (const text of ['old-id', '只读', '流量权限', '提交权限']) expect(html).toContain(text)
+  expect(html).not.toMatch(/新建令牌|签发令牌|Streamable HTTP/)
+})
+
+it('blocks dismissal and duplicate requests until the one-time token replaces the form', async () => {
+  const close = vi.fn()
+  const form = vi.spyOn(ui, 'FormDialog')
+  const post = vi.spyOn(aiApi, 'aiPost').mockResolvedValue({ token: 'one-time' })
+  try {
+    render(<AccessPanel data={data} target="token" close={close} />)
+    const { onSubmit, onClose } = form.mock.lastCall![0]
+    const pending = onSubmit()
+    onClose()
+    expect(close).not.toHaveBeenCalled()
+    await expect(onSubmit()).resolves.toBe(false)
+    await expect(pending).resolves.toBe(false)
+    expect(post).toHaveBeenCalledOnce()
+    onClose()
+    expect(close).not.toHaveBeenCalled()
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+it('allows closing the issuance dialog again after a failed request', async () => {
+  const close = vi.fn()
+  const form = vi.spyOn(ui, 'FormDialog')
+  vi.spyOn(aiApi, 'aiPost').mockRejectedValue(new Error('签发失败'))
+  vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  try {
+    render(<AccessPanel data={data} target="token" close={close} />)
+    const { onSubmit, onClose } = form.mock.lastCall![0]
+    await expect(onSubmit()).resolves.toBe(false)
+    onClose()
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+it.each(['grant', 'token'] as const)('focuses the first uncovered enabled device, not an earlier unchecked device (%s)', (target) => {
+  const current = { ...data, layer: true, settings: { ...data.settings, enabled: true },
+    tokens: [{ id: 't', name: '客户端', scope, write: true }], devices: [
+      { id: 'off', name: '未启用', ai: false }, { id: 'phone', name: '手机', ai: true },
+      { id: 'tablet', name: '平板', ai: true }, { id: 'pc', name: '电脑', ai: true },
+    ] }
+  const { uncovered } = readiness(current, target === 'grant' ? 'builtin' : 't')
+  vi.spyOn(ui, 'Dialog').mockImplementation(({ children }) => <section>{children}</section>)
+  try {
+    const html = render(<AccessPanel data={current} target={target} focusDevice={uncovered[0].id} close={() => {}} />)
+    expect(html.match(/autofocus=""/gi)).toHaveLength(1)
+    const focused = html.split('</label>').find((label) => /<input[^>]*autofocus=""/i.test(label))
+    expect(focused).toContain('平板')
+    expect(focused).not.toContain('checked=""')
+  } finally {
+    vi.restoreAllMocks()
+  }
 })
 
 it('shows missing policy fields before completed ones and compares suggestions per item', () => {
