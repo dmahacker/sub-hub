@@ -21,6 +21,8 @@ it('shows old and new values in order, repeated rules and moves', () => {
   expect(text.match(/DOMAIN,x.example/g)).toHaveLength(2)
   expect(text).toContain('移动')
   expect(text.indexOf('3')).toBeLessThan(text.lastIndexOf('1'))
+  expect(text).toContain('data-sign="-"')
+  expect(text).toContain('data-sign="+"')
   expect(renderToStaticMarkup(<HistoryDiff diff={null} />)).toContain('没有变化')
 })
 

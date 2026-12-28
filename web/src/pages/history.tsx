@@ -34,8 +34,10 @@ export function HistoryDiff({ diff }: { diff: Row[] | null }) {
   return <ol className="stack" style={{ padding: 0, listStyle: 'none', overflowWrap: 'anywhere' }}>
     {diff.map(({ kind, path, before, after }, i) => <li key={i}>
       <span className="tag">{kinds[kind]}</span> {path}
-      {before && <div className="muted">− {before}</div>}
-      {after && <div>+ {after}</div>}
+      <div className="ai-diff">
+        {before && <code data-sign="-">− {before}</code>}
+        {after && <code data-sign="+">+ {after}</code>}
+      </div>
     </li>)}
   </ol>
 }
@@ -74,7 +76,7 @@ export function History() {
           <strong>v{v.version} · {v.title || '配置发布'}</strong> {v.version === versions[0] && <span className="tag accent">正在使用</span>}
           <div className="muted" title={fullTime(v.at)}>
             {ago(v.at)} · {source[v.source ?? 'unknown'] ?? v.source}{v.approver && ` · ${v.approver} 审批`}
-            {v.proposalId && ` · 提案 ${v.proposalId}`}{!!v.parent && ` · 父版 ${reference(v.parent)}`}
+            {v.proposalId && <> · <a href={`/ai?proposal=${encodeURIComponent(v.proposalId)}`}>查看提案</a></>}{!!v.parent && ` · 父版 ${reference(v.parent)}`}
             {!!v.undo && ` · 撤销 ${reference(v.undo)}`}{!!v.rollback && ` · 回滚至 ${reference(v.rollback)}`}
           </div>
           <div className="inline" style={{ flexWrap: 'wrap' }}>
