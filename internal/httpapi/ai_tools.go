@@ -13,6 +13,7 @@ import (
 	"subhub/internal/airuntime"
 	"subhub/internal/assistant"
 	"subhub/internal/evidence"
+	"subhub/internal/model"
 	"subhub/internal/routing"
 	"subhub/internal/stats"
 )
@@ -37,7 +38,7 @@ func aiTools(write bool) []airuntime.Tool {
 		{Name: "get_routing", Description: "读取已发布线路、所授权设备的规则和确认的策略。使用此处的引用，勿猜测标识。", InputSchema: object(schema{})},
 		{Name: "query_traffic", Description: "按时间等维度分组查询授权内统计；默认近7天，from/to 为整分钟 RFC3339，filters 使用行 key。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": number, "offset": number, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
 		{Name: "explain_route", Description: "解释指定订阅设备下完整域名的命中路径。", InputSchema: object(schema{"domain": text, "device": text}, "domain", "device")},
-		{Name: "list_versions", Description: "查询保留的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
+		{Name: "list_versions", Description: "查询授权时间窗内包含授权设备的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
 		{Name: "simulate_changes", Description: "模拟，不能发布。set: domain + line(线路ID或direct)，remove: domain。手写规则每次仅一个操作：manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
 	}
 	if write {
@@ -112,18 +113,10 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		return s.StatsDB.AIQuery(ctx, scope, now, q)
 	case "list_versions":
-		if toolInput(args, &struct{}{}) != nil {
+		if toolInput(args, &struct{}{}) != nil || len(scope.Devices) == 0 {
 			return nil, errTool
 		}
-		versions, err := s.Service.History()
-		if err != nil {
-			return nil, err
-		}
-		rows := []schema{}
-		for _, v := range versions {
-			rows = append(rows, schema{"version": v.Version, "at": v.At})
-		}
-		return rows, nil
+		return s.aiVersions(a, now)
 	}
 	cfg, base, err := s.Service.Published()
 	if err != nil || base == 0 || len(a.Scope.Devices) == 0 {
@@ -142,7 +135,7 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		if err != nil {
 			return nil, err
 		}
-		return schema{"version": base, "routing": view, "policy": policy, "days": scope.Days, "instances": scope.Instances, "now": now.Truncate(time.Minute)}, nil
+		return schema{"version": base, "routing": view, "policy": toolPolicy(cfg, policy), "days": scope.Days, "instances": scope.Instances, "now": now.Truncate(time.Minute)}, nil
 	case "explain_route":
 		var q struct{ Domain, Device string }
 		if toolInput(args, &q) != nil || !slices.Contains(a.Scope.Devices, q.Device) {
@@ -185,7 +178,11 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 					return nil, err
 				}
 			}
-			return evidence.Preview(ctx, s.StatsDB, s.Store, scope, now, res)
+			report, err := evidence.Preview(ctx, s.StatsDB, s.Store, scope, now, res)
+			if err != nil || !s.inputsUnchanged(base, fp) {
+				return nil, errTool
+			}
+			return report, nil
 		}
 		if !a.Write || policy.Version == 0 || policyCovers(cfg, policy) != nil || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
 			return nil, errTool
@@ -204,6 +201,38 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		return schema{"pending": true, "id": id, "manual": res.Manual}, err
 	}
 	return nil, errTool
+}
+
+func (s *server) aiVersions(a assistant.Access, now time.Time) ([]schema, error) {
+	versions, err := s.Service.History()
+	if err != nil {
+		return nil, err
+	}
+	from := now.Add(-time.Duration(a.Scope.Days) * 24 * time.Hour)
+	var oldest time.Time
+	rows := []schema{}
+	for _, v := range versions {
+		if v.At.Before(from) || v.At.After(now) {
+			continue
+		}
+		cfg, err := s.Store.ConfigVersion(v.Version)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(cfg.Devices, func(d model.Device) bool { return slices.Contains(a.Scope.Devices, d.ID) }) {
+			continue
+		}
+		rows = append(rows, schema{"version": v.Version, "at": v.At})
+		if oldest.IsZero() || v.At.Before(oldest) {
+			oldest = v.At
+		}
+	}
+	if !oldest.IsZero() {
+		if err := s.ai.NoteEvidence(a, oldest); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
 }
 
 func (s *server) inputsUnchanged(base int64, fp string) bool {
