@@ -163,6 +163,11 @@ func (m *Manager) Submit(a Access, in Proposal) (string, error) {
 		p := Proposal{ID: newID(), At: m.now().UTC(), Status: "pending", Base: base, PolicyVersion: current.Version,
 			Scope: a.Scope, RunID: a.RunID, Source: a.Source, TokenID: a.TokenID, ParentID: run.Proposal,
 			Title: in.Title, Reason: in.Reason, Risk: in.Risk, Manual: in.Manual, Changes: in.Changes, Fingerprint: in.Fingerprint}
+		p.EvidenceFrom = run.EvidenceFrom
+		if a.TokenID != "" {
+			// MCP clients can use evidence from separate authenticated requests.
+			p.EvidenceFrom = a.Scope.earliest(p.At)
+		}
 		// A model retry may rephrase its justification. Identity is the operation,
 		// not the prose, within this authenticated run and baseline.
 		key := []any{a.RunID, base, current.Version, p.Manual, p.Changes}

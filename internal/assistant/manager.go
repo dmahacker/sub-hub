@@ -51,17 +51,18 @@ type Policy struct {
 }
 
 type Run struct {
-	ID       string    `json:"id"`
-	Kind     string    `json:"kind"`
-	Prompt   string    `json:"prompt"`
-	Answer   string    `json:"answer"`
-	Status   string    `json:"status"`
-	Error    string    `json:"error"`
-	At       time.Time `json:"at"`
-	Source   string    `json:"source"`
-	Previous string    `json:"previous,omitempty"`
-	Proposal string    `json:"proposal,omitempty"`
-	Scope    Scope     `json:"scope"`
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"`
+	Prompt       string    `json:"prompt"`
+	Answer       string    `json:"answer"`
+	Status       string    `json:"status"`
+	Error        string    `json:"error"`
+	At           time.Time `json:"at"`
+	EvidenceFrom time.Time `json:"evidenceFrom"`
+	Source       string    `json:"source"`
+	Previous     string    `json:"previous,omitempty"`
+	Proposal     string    `json:"proposal,omitempty"`
+	Scope        Scope     `json:"scope"`
 }
 
 type Proposal struct {
@@ -72,6 +73,7 @@ type Proposal struct {
 	Source        string          `json:"source"`
 	Status        string          `json:"status"`
 	At            time.Time       `json:"at"`
+	EvidenceFrom  time.Time       `json:"evidenceFrom"`
 	Base          int64           `json:"base"`
 	Manual        bool            `json:"manual"`
 	Changes       json.RawMessage `json:"changes"`
@@ -101,12 +103,13 @@ type Manager struct {
 	now func() time.Time
 	// Coordinate worker lifecycle with disabling, clearing and shutdown. Tool
 	// and publish transactions never take mu, avoiding inverse lock ordering.
-	mu      sync.Mutex
-	wg      sync.WaitGroup
-	execute Executor
-	active  string
-	cancel  context.CancelFunc
-	stopped bool
+	mu        sync.Mutex
+	wg        sync.WaitGroup
+	execute   Executor
+	active    string
+	abandoned string // finished worker awaiting durable cleanup; blocks the next start
+	cancel    context.CancelFunc
+	stopped   bool
 }
 
 const retention = 35 * 24 * time.Hour
@@ -128,9 +131,7 @@ func New(st *store.Store, now func() time.Time) (*Manager, error) {
 		return nil, err
 	}
 	err := st.AssistantTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM ai_records WHERE staged<>'';
- UPDATE ai_records SET body=json_set(body,'$.status','failed','$.error','运行中断')
- WHERE kind='run' AND body->>'status'='running'`); err != nil {
+		if err := recoverRuns(tx); err != nil {
 			return err
 		}
 		return m.prune(tx)
@@ -139,6 +140,27 @@ func New(st *store.Store, now func() time.Time) (*Manager, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// Only when no worker is running: on startup or after exhausting finish retries.
+func recoverRuns(tx *sql.Tx) error {
+	_, err := tx.Exec(`DELETE FROM ai_records WHERE staged<>'';
+ UPDATE ai_records SET body=json_set(body,'$.status','failed','$.error','运行中断')
+ WHERE kind='run' AND body->>'status'='running'`)
+	return err
+}
+
+// Caller holds mu. Keep the abandoned id until cleanup commits, so cancellation
+// and the next scheduler tick, state read or start can retry without a restart.
+func (m *Manager) reconcile() error {
+	if m.abandoned == "" {
+		return nil
+	}
+	if err := m.st.AssistantTx(recoverRuns); err != nil {
+		return err
+	}
+	m.abandoned = ""
+	return nil
 }
 
 func (m *Manager) prune(tx *sql.Tx) error {
@@ -187,6 +209,11 @@ func list[T any](tx *sql.Tx, query string) ([]T, error) {
 
 func (m *Manager) State() (State, error) {
 	var s State
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.reconcile(); err != nil {
+		return s, err
+	}
 	err := m.st.AssistantTx(func(tx *sql.Tx) error {
 		if err := m.prune(tx); err != nil {
 			return err
