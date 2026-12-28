@@ -8,6 +8,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"time"
+
+	"subhub/internal/aitrace"
 )
 
 type Tool struct {
@@ -32,7 +34,15 @@ var (
 )
 
 func validCallArgs(tools []Tool, name string, args jsontext.Value) bool {
-	if name == "" || len(args) > maxArguments || args.Kind() != '{' || !args.IsValid() {
+	return validArguments(args) && allowsTool(tools, name)
+}
+
+func validArguments(args jsontext.Value) bool {
+	return len(args) <= maxArguments && args.Kind() == '{' && args.IsValid()
+}
+
+func allowsTool(tools []Tool, name string) bool {
+	if name == "" {
 		return false
 	}
 	for _, tool := range tools {
@@ -45,28 +55,67 @@ func validCallArgs(tools []Tool, name string, args jsontext.Value) bool {
 
 // Both transports validate the name and arguments before calling invoke.
 func invoke(ctx context.Context, call Call, name string, args json.RawMessage) (string, error) {
+	return invokeTool(ctx, call, name, args, false)
+}
+
+func invokeTool(ctx context.Context, call Call, name string, args json.RawMessage, traced bool) (string, error) {
 	if call == nil {
-		return "", errInvalidCall
+		return "", chooseFailure(traced, errInvalidCall, "permission")
 	}
 	select {
 	case toolSlots <- struct{}{}:
 		defer func() { <-toolSlots }()
 	default:
-		return "", errBusy
+		return "", chooseFailure(traced, errBusy, "busy")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	toolCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return "", err
+	contextFailure := func(err error) error {
+		if ctx.Err() != nil {
+			return chooseFailure(traced, ctx.Err(), runContextCode(ctx.Err()))
+		}
+		if toolCtx.Err() != nil {
+			return chooseFailure(traced, toolCtx.Err(), "tool_timeout")
+		}
+		if traced {
+			switch {
+			case errors.Is(err, context.Canceled):
+				return aitrace.New("cancelled")
+			case errors.Is(err, context.DeadlineExceeded):
+				return aitrace.New("tool_timeout")
+			}
+		}
+		return nil
 	}
-	result, err := call(ctx, name, args)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if failure := contextFailure(nil); failure != nil {
+		return "", failure
+	}
+	result, err := call(toolCtx, name, args)
+	if failure := contextFailure(err); failure != nil {
+		return "", failure
 	}
 	if err != nil {
-		return "", errors.New("工具调用失败")
+		if traced {
+			if safe := aitrace.Controlled(err); safe != nil {
+				return "", safe
+			}
+		}
+		return "", chooseFailure(traced, errors.New("工具调用失败"), "tool")
 	}
 	data, err := json.Marshal(result)
+	if traced {
+		if failure := contextFailure(nil); failure != nil {
+			return "", failure
+		}
+		switch {
+		case err != nil:
+			return "", aitrace.New("tool_result")
+		case len(data) > maxResult && writeTool(name):
+			return "", aitrace.New("write_large")
+		case len(data) > maxResult:
+			return "", aitrace.New("large")
+		}
+	}
 	if err != nil || len(data) > maxResult {
 		return "", errors.New("工具结果无效或过大，请缩小查询范围")
 	}
