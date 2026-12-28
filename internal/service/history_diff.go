@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"subhub/internal/model"
-	"subhub/internal/rules"
 )
 
 // Snapshots contain structs, pointers, scalar fields and ordered slices only.
@@ -280,70 +279,79 @@ func (d *historyChanges) list(path string, a, b reflect.Value, rules bool) {
 	}
 }
 
-// Match conditions can be installed by a section or by a later layer's
-// overlay. Count per location so moving a condition doesn't hide its addition.
-type ruleLocation struct {
-	layer, section, condition string
+// Only the first active occurrence of a condition can select a route. Use
+// the same cached base, layer order and activation rules as generation.
+type historyRoute struct {
+	section, category string
+	target            model.Target
 }
 
-func ruleCounts(cfg model.Config) map[ruleLocation]int {
-	counts := make(map[ruleLocation]int)
-	for _, layer := range cfg.Layers {
-		count := func(section, raw string, delta int) {
-			if r, err := rules.ParseRule(raw); err == nil {
-				raw = r.String()
-			}
-			counts[ruleLocation{layer.ID, section, raw}] += delta
+func (s *Service) historyRoutes(cfg model.Config, device string) (map[string]historyRoute, error) {
+	i := slices.IndexFunc(cfg.Devices, func(d model.Device) bool { return d.ID == device })
+	if i < 0 {
+		return nil, nil
+	}
+	resolved, err := s.resolve(cfg, cfg.Devices[i].Layers)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[string]model.Target)
+	for _, c := range resolved.Categories {
+		target := c.Target
+		if target.Kind == model.ToDefault {
+			target = model.Target{Kind: model.ToLine, Line: cfg.DefaultLine}
 		}
-		for _, section := range layer.Overlay.Sections {
-			for _, raw := range section.Rules {
-				count(section.ID, raw, 1)
-			}
-		}
-		for _, op := range layer.Overlay.Rules {
-			if op.Op == model.OpRemove {
-				count(op.Section, op.Rule, -1)
-			} else {
-				count(op.Section, op.Rule, 1)
+		targets[c.Name] = target
+	}
+	first := make(map[string]historyRoute)
+	for _, section := range resolved.Sections {
+		route := historyRoute{section.ID, section.Category, targets[section.Category]}
+		for _, rule := range section.Rules {
+			condition := rule.String()
+			if _, seen := first[condition]; !seen {
+				first[condition] = route
 			}
 		}
 	}
-	return counts
+	return first, nil
 }
 
-// Include removal of a negative operation even when its location is absent
-// from the next snapshot: removing an override can expose an older rule.
-func addedConditions(before, after map[ruleLocation]int) map[string]bool {
-	added := make(map[string]bool)
-	for loc, n := range after {
-		if n > before[loc] {
-			added[loc.condition] = true
-		}
-	}
-	for loc, n := range before {
-		if n < 0 && after[loc] > n {
-			added[loc.condition] = true
-		}
-	}
-	return added
+func sameRouting(a, b model.Config) bool {
+	return a.Base.URL == b.Base.URL && a.DefaultLine == b.DefaultLine &&
+		sameValue(reflect.ValueOf(a.Layers), reflect.ValueOf(b.Layers)) &&
+		sameValue(reflect.ValueOf(a.Lines), reflect.ValueOf(b.Lines)) &&
+		sameValue(reflect.ValueOf(a.Devices), reflect.ValueOf(b.Devices))
 }
 
-// A restored condition could take precedence over a later route even though
-// the individual lists merged cleanly. The destination may be in another layer.
-func shadowsLaterRoute(target, current, restored model.Config) bool {
-	if sameValue(reflect.ValueOf(target.Layers), reflect.ValueOf(current.Layers)) ||
-		sameValue(reflect.ValueOf(current.Layers), reflect.ValueOf(restored.Layers)) {
-		return false
+// A structural merge can still shadow a route enabled by a later publication.
+// Protect only later winners that the undo would displace on that same device.
+func (s *Service) undoSnapshot(parent, target, current model.Config) (model.Config, error) {
+	restored, err := undoConfig(parent, target, current)
+	if err != nil || sameRouting(target, current) || sameRouting(current, restored) {
+		return restored, err
 	}
-	live := ruleCounts(current)
-	later := addedConditions(ruleCounts(target), live)
-	for condition := range addedConditions(live, ruleCounts(restored)) {
-		if later[condition] {
-			return true
+	for _, device := range current.Devices {
+		live, err := s.historyRoutes(current, device.ID)
+		if err != nil {
+			return current, err
+		}
+		before, err := s.historyRoutes(target, device.ID)
+		if err != nil {
+			return current, err
+		}
+		after, err := s.historyRoutes(restored, device.ID)
+		if err != nil {
+			return current, err
+		}
+		for condition, route := range live {
+			if before[condition] != route && after[condition] != route {
+				return current, conflict("设备 " + safeHistoryText(device.Name) + " / 规则去向")
+			}
 		}
 	}
-	return false
+	return restored, nil
 }
+
 func undoConfig(parent, target, current model.Config) (model.Config, error) {
 	parent.KnownCategories, target.KnownCategories = nil, nil
 	known := current.KnownCategories
@@ -353,9 +361,6 @@ func undoConfig(parent, target, current model.Config) (model.Config, error) {
 		return model.Config{}, err
 	}
 	cfg := result.Interface().(model.Config)
-	if shadowsLaterRoute(target, current, cfg) {
-		return model.Config{}, conflict("规则去向")
-	}
 	cfg.KnownCategories = known
 	return cfg, nil
 }
