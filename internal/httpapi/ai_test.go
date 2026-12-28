@@ -371,9 +371,14 @@ func TestAIManualReviewDiff(t *testing.T) {
 	aiToolText(t, call("propose_changes", params), &proposed)
 	preview := aiPost(e, "preview", aiMap{"id": proposed.ID, "selected": []int{0}})
 	diff := preview["diff"].([]any)
-	if preview["manual"] != true || len(diff) != 2 || !strings.Contains(diff[0].(string), "第 2 段 DOMAIN,manual.example → direct") || !strings.Contains(diff[1].(string), "第 2 段 DOMAIN,manual.example → l1") {
+	if preview["manual"] != true || len(diff) != 4 ||
+		!strings.Contains(diff[0].(string), "分类去向 → direct") || !strings.Contains(diff[1].(string), "分类去向 → l1") ||
+		!strings.Contains(diff[2].(string), "第 2 段 DOMAIN,manual.example → direct") || !strings.Contains(diff[3].(string), "第 2 段 DOMAIN,manual.example → l1") {
 		t.Fatal(diff)
 	}
+	approval := aiMap{"id": proposed.ID, "selected": []int{0}, "stamp": preview["stamp"]}
+	e.want(400, e.do("POST", "/api/ai/approve", approval))
+	aiPost(e, "approve-manual", approval)
 }
 
 func TestAISimulationRejectsChangedInputs(t *testing.T) {
