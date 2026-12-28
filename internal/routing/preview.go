@@ -179,6 +179,21 @@ func (s snapshot) index(id string) int {
 // read the same cached inputs throughout; the caller validates generation and
 // binds those inputs to the approval. No partial result is returned on failure.
 func Preview(cfg model.Config, devices []string, changes []Change, resolve Resolve) (model.Config, Result, error) {
+	return buildPreview(cfg, devices, changes, resolve, false)
+}
+
+// AdminPreview performs exactly the same checks as Preview but describes
+// edited rules and covered manual rules for the authenticated approval UI.
+func AdminPreview(cfg model.Config, devices []string, changes []Change, resolve Resolve) (model.Config, Result, error) {
+	return buildPreview(cfg, devices, changes, resolve, true)
+}
+
+type previewResult struct {
+	Result
+	admin bool
+}
+
+func buildPreview(cfg model.Config, devices []string, changes []Change, resolve Resolve, admin bool) (model.Config, Result, error) {
 	at, err := checkChanges(cfg, changes)
 	if err != nil {
 		return model.Config{}, Result{}, err
@@ -208,7 +223,7 @@ func Preview(cfg model.Config, devices []string, changes []Change, resolve Resol
 	layer := &next.Layers[at]
 	layer.Overlay.Categories = slices.Clone(layer.Overlay.Categories)
 	layer.Overlay.Sections = slices.Clone(layer.Overlay.Sections)
-	result := Result{Manual: layer.ID != LayerID}
+	result := previewResult{Result: Result{Manual: layer.ID != LayerID}, admin: admin}
 	var edits []edit
 	for _, c := range changes {
 		c.Domain = strings.ToLower(c.Domain)
@@ -217,7 +232,9 @@ func Preview(cfg model.Config, devices []string, changes []Change, resolve Resol
 			return model.Config{}, Result{}, err
 		}
 		edits = append(edits, e)
-		result.Diff = append(result.Diff, e.diff...)
+		if !admin {
+			result.Diff = append(result.Diff, e.diff...)
+		}
 	}
 	if rules.CheckOverlay(layer.Overlay) != nil {
 		return model.Config{}, Result{}, errChange
@@ -237,7 +254,7 @@ func Preview(cfg model.Config, devices []string, changes []Change, resolve Resol
 	if result.Manual && len(changes) != 1 {
 		return model.Config{}, Result{}, errManual
 	}
-	return next, result, nil
+	return next, result.Result, nil
 }
 
 func (r *Result) warn(device, domain, message string) {

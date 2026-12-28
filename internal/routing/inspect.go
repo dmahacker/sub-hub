@@ -2,7 +2,6 @@ package routing
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -22,11 +21,10 @@ func condition(r rules.Rule, domain string) (hit, unknown bool) {
 	case "DOMAIN-KEYWORD":
 		return strings.Contains(domain, r.Value), false
 	case "DOMAIN-REGEX":
-		// Don't run an unbounded backtracking expression from a feed. Patterns
-		// outside the linear-time subset remain possible matches, not misses.
-		if re, err := regexp.Compile("(?i)" + r.Value); err == nil {
-			return re.MatchString(domain), false
-		}
+		// Mihomo trims fields even around commas inside regex quantifiers
+		// and uses regexp2. Neither hits nor misses from Go's regexp are
+		// authoritative; never execute untrusted backtracking expressions.
+		return false, true
 	}
 	return false, true
 }
@@ -70,7 +68,7 @@ func (ls layers) protected(sec rules.Section, c rules.Category, r rules.Rule) bo
 // Check every possible match below the edited exact rule, including rules
 // hidden behind the first hit. Conditional blocks ahead of the exception stay
 // ahead of it and are represented as uncertainty in the route instead.
-func (e edit) below(cfg model.Config, device, domain string, s snapshot, out *Result) error {
+func (e edit) below(cfg model.Config, device, domain string, before, s snapshot, out *previewResult) error {
 	at := s.index(e.section)
 	if at < 0 {
 		return nil
@@ -78,7 +76,7 @@ func (e edit) below(cfg model.Config, device, domain string, s snapshot, out *Re
 	fallthroughToFinal := true
 	for _, sec := range s.Sections[at+1:] {
 		cat := s.categories[sec.Category]
-		for _, r := range sec.Rules {
+		for i, r := range sec.Rules {
 			matches, unknown := condition(r, domain)
 			if !matches && !unknown {
 				continue
@@ -94,7 +92,17 @@ func (e edit) below(cfg model.Config, device, domain string, s snapshot, out *Re
 					return errUnsafe
 				}
 				out.Manual = true
-				out.warn(device, domain, fmt.Sprintf("涉及人工规则优先级：%s %s → %s", ref("section", sec.ID), safeRule(r), destination(cfg, cat.Target)))
+				var detail string
+				if out.admin {
+					detail = fmt.Sprintf("原第 %d 段第 %d 条 %s", before.index(sec.ID)+1, i+1, adminRule(r, domain))
+					if unknown {
+						detail += "（可能命中）"
+					}
+				} else {
+					detail = ref("section", sec.ID) + " " + safeRule(r)
+				}
+				original := before.categories[sec.Category].Target
+				out.warn(device, domain, fmt.Sprintf("涉及人工规则优先级：%s → %s", detail, destination(cfg, original)))
 			}
 		}
 	}
@@ -106,7 +114,7 @@ func (e edit) below(cfg model.Config, device, domain string, s snapshot, out *Re
 	return nil
 }
 
-func (e edit) inspect(cfg model.Config, device string, before, after snapshot, out *Result) error {
+func (e edit) inspect(cfg model.Config, device string, before, after snapshot, out *previewResult) error {
 	domains, err := e.domains(before, after)
 	if err != nil {
 		return err
@@ -129,17 +137,20 @@ func (e edit) inspect(cfg model.Config, device string, before, after snapshot, o
 			if e.section == "" {
 				return errUnsafe
 			}
-			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", ref("section", e.section), domain, destination(cfg, before.categories[e.category].Target)))
+			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", out.sectionLabel(before, e.section), domain, destination(cfg, before.categories[e.category].Target)))
 		case "manual_move":
 			bi, ai := before.index(e.section), after.index(e.section)
-			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", e.Section, domain, bi+1, ai+1))
+			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", out.sectionLabel(before, e.section), domain, bi+1, ai+1))
 			if bi < ai {
 				checked = before
 			}
 		case "remove", "manual_remove":
 			checked = before
 		}
-		if err := e.below(cfg, device, domain, checked, out); err != nil {
+		if out.admin {
+			out.Diff = append(out.Diff, e.adminDiff(cfg, device, domain, before, after)...)
+		}
+		if err := e.below(cfg, device, domain, before, checked, out); err != nil {
 			return err
 		}
 		if len(out.Warnings) > 256 {
@@ -268,6 +279,10 @@ func (e edit) isolated(s snapshot, mayBeAbsent bool) bool {
 	return found
 }
 
+func exactDomain(r rules.Rule) bool {
+	return r.Type == "DOMAIN" && validDomain(r.Value) && !r.NoResolve
+}
+
 func exactDomains(layer string, sections []rules.Section) ([]string, error) {
 	var domains []string
 	for _, sec := range sections {
@@ -275,7 +290,7 @@ func exactDomains(layer string, sections []rules.Section) ([]string, error) {
 			return nil, errUnsafe
 		}
 		for _, r := range sec.Rules {
-			if r.Type != "DOMAIN" || !validDomain(r.Value) || r.NoResolve || r.Origin != "" && r.Origin != layer || len(domains) >= 100 {
+			if !exactDomain(r) || r.Origin != "" && r.Origin != layer || len(domains) >= 100 {
 				return nil, errUnsafe
 			}
 			if !slices.Contains(domains, r.Value) {
