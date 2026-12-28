@@ -5,6 +5,16 @@ import type { Config, Layer, Target } from './types'
 export { AI_LAYER, aiUsesLine } from './overlay'
 export const editableLayer = (l: Layer) => !l.feed && l.id !== AI_LAYER
 
+export const aiRulesLink = (section?: string) => `/ai?tab=rules${section ? `&rule=${encodeURIComponent(section)}` : ''}`
+
+// Display only. Never evaluate a generated Mihomo expression in the browser.
+export function aiScope(rule: string) {
+  if (rule.startsWith('DOMAIN,')) return rule.slice('DOMAIN,'.length)
+  if (rule.startsWith('DOMAIN-SUFFIX,')) return `${rule.slice('DOMAIN-SUFFIX,'.length)}（含子域名）`
+  const parent = rule.match(/\\\.([a-z0-9-]+(?:\\\.[a-z0-9-]+)+)\$$/i)?.[1].replaceAll('\\.', '.')
+  return parent ? `${parent}（${rule.startsWith('DOMAIN-REGEX,^(?>') ? '关键词' : '正则'}）` : 'AI 分流规则'
+}
+
 /** A human copy has independent IDs and a higher priority, not shared AI ownership. */
 export function copyAIRule(c: Config, section: string, rule: string, name: string, target: Target): Config {
   return copyRule(c, newId(), section, rule, name, target)

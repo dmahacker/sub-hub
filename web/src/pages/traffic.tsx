@@ -59,7 +59,7 @@ function ByLine({ c, v, e, show }: { c: Config; v: View; e: Editing; show: strin
   const [site, setSite] = useState('')
   const [match, setMatch] = useState<Match>()
   const gone = removed(e).length
-  const changed = v.categories.some((x) => changedIn(x, v).length > 0)
+  const changed = v.categories.some((x) => x.origin !== AI_LAYER && changedIn(x, v).some((id) => id !== AI_LAYER))
   return (
     <>
       <div className="toolbar">
@@ -97,14 +97,14 @@ export function Problems({ v }: { v: View }) {
       {blocking.length > 0 && (
         <Notice kind="error" action={missing.length > 0 && <Button busy={busy} onClick={() => void retry()}>重新下载</Button>}>
           <strong>处理好下面的问题，设备才能收到更新</strong>
-          <ul>{blocking.map((p, i) => <li key={i}>{v.categories.some((x) => x.name === p.object) ? `${plain(p.object)}：` : ''}{p.message}</li>)}</ul>
+          <ul>{blocking.map((p, i) => <li key={i}>{p.layer === AI_LAYER ? 'AI 规则：' : v.categories.some((x) => x.name === p.object) ? `${plain(p.object)}：` : ''}{p.message}</li>)}</ul>
           {missing[0]?.lastError && <p className="small">{missing[0].lastError}</p>}
         </Notice>
       )}
       {aiWarnings.length > 0 && (
         <Notice kind="warn">
-          <strong>AI 专用层（只读）</strong> · 请核对<Link to={`/traffic?tab=mine&layer=${AI_LAYER}`}>受影响的规则</Link>。如需重建，请在<Link to="/ai?tab=access">接入与授权中清空专用层</Link>，人工发布草稿后再重新分析。
-          <ul>{aiWarnings.map((p, i) => <li key={i}>{plain(sectionName(p.object))}：{p.message}</li>)}</ul>
+          <strong>AI 专用层（只读）</strong> · 请核对<Link to="/ai?tab=rules">已发布规则</Link>。如需重建，请在<Link to="/ai?tab=access">接入与授权中清空专用层</Link>，人工发布草稿后再重新分析。
+          <ul>{aiWarnings.map((p, i) => <li key={i}>{p.message}</li>)}</ul>
         </Notice>
       )}
       {stale.length > 0 && (

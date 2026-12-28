@@ -1,4 +1,4 @@
-import { FileCheck2, MessagesSquare, RefreshCw, Send, SlidersHorizontal, Square, Waypoints } from 'lucide-react'
+import { FileCheck2, ListChecks, MessagesSquare, RefreshCw, Send, SlidersHorizontal, Square, Waypoints } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { proposalKind, scopeText, type Policy, type Run, type Workspace } from '../lib/ai'
@@ -13,7 +13,6 @@ import { AIAnswer } from './ai-answer'
 import { Readiness } from './ai-readiness'
 import { Proposals } from './ai-review'
 import { PublishedRules } from './ai-rules'
-import { ListChecks } from 'lucide-react'
 import { RetryRun, RunTrace } from './ai-run'
 import './ai.css'
 

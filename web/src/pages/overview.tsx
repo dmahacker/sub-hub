@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router'
 import { useDraft, usePreview, useSources, useStatus, useView } from '../lib/data'
 import { ago, fullTime, hasTime, MODES, plain, routeId } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import type { Category, Config, Line, Match, Source, Target, View } from '../lib/types'
 import { Badge, Loading } from '../ui'
 import { CopyLink } from './devices'
@@ -121,7 +122,7 @@ export interface Route { key: string; name: string; color: string; line?: Line; 
 /** `all` keeps the built-in destinations that nothing uses. */
 export function routes(v: View, c: Config, all = false): Route[] {
   const order = [...new Set([...v.sections.map((s) => s.category), v.final])]
-  const stations = order.map((name) => v.categories.find((x) => x.name === name)).filter((x) => !!x)
+  const stations = order.map((name) => v.categories.find((x) => x.name === name && x.origin !== AI_LAYER)).filter((x) => !!x)
   const of = (key: string) => stations.filter((s) => routeOf(s.target, c) === key)
   const list: Route[] = [
     ...c.lines.map((l) => ({ key: l.id, name: l.name, color: l.color, line: l, stations: of(l.id) })),
@@ -190,7 +191,7 @@ function TrackMap({ v, c, sources, match }: { v: View; c: Config; sources: Sourc
                   <Link to={`/traffic?show=${encodeURIComponent(s.name)}`}>{s.name === v.final ? '其他所有' : plain(s.name)}</Link>
                 </li>
               ))}
-              {!r.stations.length && <li><Link to="/traffic">还没有流量走这里</Link></li>}
+              {!r.stations.length && <li><Link to="/traffic">暂无普通分类</Link></li>}
             </ul>
           </section>
         ))}

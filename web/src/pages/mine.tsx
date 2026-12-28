@@ -6,10 +6,10 @@ import { changeTotal, flatten, layerChanges, summary, type CategoryChange } from
 import { conditionOf, describeRule } from '../lib/conditions'
 import { api, changeDraft, useFeeds, useView } from '../lib/data'
 import { newId, plain, routeId, sectionTitle, targetLabel } from '../lib/format'
-import { AI_LAYER, copyAIRule, editableLayer } from '../lib/layers'
-import { addRule, addRules, canCopyAIRule, disableSection, enableCategory, enableSection, removeRule, replaceRule, resetCategory, restoreCategory, restoreSection, setFinal, setTargets } from '../lib/overlay'
+import { AI_LAYER, editableLayer } from '../lib/layers'
+import { addRule, addRules, disableSection, enableCategory, enableSection, removeRule, replaceRule, resetCategory, restoreCategory, restoreSection, setFinal, setTargets } from '../lib/overlay'
 import type { Config, Layer, Overlay, View } from '../lib/types'
-import { Button, Choices, Dot, Empty, FormDialog, IconButton, Loading, TextField } from '../ui'
+import { Button, Choices, Dot, Empty, IconButton, Loading } from '../ui'
 import { AddDialog } from './add'
 import { ConditionForm } from './category'
 import { decode, destinations, encode, followers, makeEditing } from './editing'
@@ -27,7 +27,8 @@ export function MineTab({ c }: { c: Config }) {
   const pages = c.layers.filter(editableLayer)
   const top = pages.at(-1)
   const asked = params.get('layer') ?? ''
-  const chosen = asked === BASE ? undefined : (c.layers.find((l) => l.id === asked) ?? top ?? c.layers.at(-1))
+  const human = c.layers.filter((l) => l.id !== AI_LAYER)
+  const chosen = asked === BASE ? undefined : (human.find((l) => l.id === asked) ?? top ?? human.at(-1))
   const open = (layer: string) => setParams({ tab: 'mine', layer })
   const swap = (i: number, by: number) => void changeDraft((x) => {
     const layers = [...x.layers]
@@ -39,11 +40,13 @@ export function MineTab({ c }: { c: Config }) {
       <nav className="layers" aria-label="规则的上下顺序">
         <p className="small muted">上面的盖住下面的</p>
         <ul>
-          {!c.layers.length && <li className={asked === BASE ? '' : 'current'}><button type="button" onClick={() => setParams({ tab: 'mine' })}><strong>我的规则</strong><span className="muted small">还没有改动</span></button></li>}
-          {c.layers.map((l, i) => (
+          {!human.length && <li className={asked === BASE ? '' : 'current'}><button type="button" onClick={() => setParams({ tab: 'mine' })}><strong>我的规则</strong><span className="muted small">还没有改动</span></button></li>}
+          {c.layers.map((l, i) => l.id === AI_LAYER ? (
+            <li key={l.id}><Link className="button" to="/ai?tab=rules">AI 已发布规则 ↗</Link></li>
+          ) : (
             <li key={l.id} className={chosen?.id === l.id ? 'current' : ''}>
               <button type="button" aria-current={chosen?.id === l.id || undefined} onClick={() => open(l.id)}><strong>{l.name}</strong><span className="muted small"><LayerNote l={l} c={c} /></span></button>
-              {l.id !== AI_LAYER && c.layers.length > 1 && (
+              {human.length > 1 && (
                 <span className="move">
                   <IconButton label={`${l.name} 上移`} disabled={i === c.layers.length - 1 || c.layers[i + 1].id === AI_LAYER} onClick={() => swap(i, 1)}><ArrowUp size={14} /></IconButton>
                   <IconButton label={`${l.name} 下移`} disabled={i === 0 || c.layers[i - 1].id === AI_LAYER} onClick={() => swap(i, -1)}><ArrowDown size={14} /></IconButton>
@@ -105,17 +108,6 @@ function LayerPanel({ l, c, isTop }: { l: Layer; c: Config; isTop: boolean }) {
   const status = l.feed && feeds.data?.find((f) => f.url === l.feed?.url)
   const remote = useQuery({ queryKey: ['view', 'overlay', l.id, l.feed?.url], queryFn: () => api<Overlay>('GET', `/layers/${l.id}/overlay`), enabled: !!l.feed })
   const overlay = l.feed ? remote.data : l.overlay
-  if (l.id === AI_LAYER) return (
-    <>
-      <header className="layer-head">
-        <div className="grow"><h2>{l.name} <span className="tag">只读</span></h2>
-          <p className="muted small">只收录你在<Link to="/ai?tab=proposals">提案</Link>里批准的改动。除后缀规则外，可展开分类后复制为人工覆盖。</p>
-        </div>
-        <Link className="button" to="/devices">按设备停用</Link>
-      </header>
-      <Changes l={l} o={l.overlay} c={c} />
-    </>
-  )
   return (
     <>
       <header className="layer-head">
@@ -262,7 +254,6 @@ function Rules({ list, e }: { list: { section: string; rule: string }[]; e: Edit
         return (
           <li key={key}>
             <span className="grow break">{text}{note && <span className="muted small"> {note}</span>}</span>
-            {e.layers?.at(-1) === AI_LAYER && canCopyAIRule(rule) && <CopyRule c={e.c} section={section} rule={rule} />}
             {!e.readOnly && (
               <>
                 <IconButton label={`修改 ${text}`} onClick={() => setEditing(key)}><Pencil size={14} /></IconButton>
@@ -276,30 +267,6 @@ function Rules({ list, e }: { list: { section: string; rule: string }[]; e: Edit
   )
 }
 
-function CopyRule({ c, section, rule }: { c: Config; section: string; rule: string }) {
-  const [open, setOpen] = useState(false)
-  return <>
-    <Button kind="quiet" onClick={() => setOpen(true)}>复制为人工覆盖</Button>
-    {open && <CopyDialog c={c} section={section} rule={rule} onClose={() => setOpen(false)} />}
-  </>
-}
-
-function CopyDialog({ c, section, rule, onClose }: { c: Config; section: string; rule: string; onClose: () => void }) {
-  const view = useView()
-  const [name, setName] = useState(describeRule(rule).text)
-  const [to, setTo] = useState('')
-  const taken = view.data?.categories.some((x) => x.name === name.trim()) || c.lines.some((x) => x.name === name.trim())
-  const devices = c.devices.filter((d) => d.layers?.includes(AI_LAYER)).map((d) => d.name)
-  return <FormDialog title="复制为人工覆盖" onClose={onClose} submit="写入草稿" disabled={!view.data || !name.trim() || taken || !to}
-    description="在 AI 规则前插入一份独立的人工规则，不删除原规则。检查顺序和影响后，按普通草稿发布。"
-    onSubmit={() => changeDraft((x) => copyAIRule(x, section, rule, name.trim(), decode(to)), '已添加人工覆盖')}>
-    <code className="break">{rule}</code>
-    <p className="muted break">新层只为以下设备启用：{devices.join('、') || '暂无设备'}。</p>
-    {view.error && <Loading error={view.error} />}
-    <TextField label="新分类名称" value={name} onChange={setName} hint={taken && '请换一个没用过的名称'} />
-    <Choices label="走哪里" options={destinations(c)} value={to} onChange={setTo} />
-  </FormDialog>
-}
 
 /** A list that starts short. */
 function Limited({ children }: { children: React.ReactNode[] }) {

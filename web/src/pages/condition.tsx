@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { condition, conditionRules, COUNTRIES, KINDS, PORTS, type Condition, type Kind } from '../lib/conditions'
 import { api } from '../lib/data'
 import { plain, targetLabel } from '../lib/format'
+import { AI_LAYER, aiScope } from '../lib/layers'
 import { parseSites } from '../lib/sites'
 import type { Config, Match } from '../lib/types'
 import { Checkbox, Choices, Dot, Field, SelectField, TextField } from '../ui'
@@ -72,7 +73,7 @@ export function SitesNow({ text, c }: { text: string; c: Config }) {
         const m = now[i].data
         if (!m) return null
         const to = targetLabel(m.target, c)
-        return <li key={host}><strong className="break">{host}</strong> <span className="muted">现在走</span> <Dot color={to.color ?? m.target.kind} />{to.text}<span className="muted">（{m.rule === 'FINAL' ? '其他所有' : plain(m.category)}）</span></li>
+        return <li key={host}><strong className="break">{host}</strong> <span className="muted">现在走</span> <Dot color={to.color ?? m.target.kind} />{to.text}<span className="muted">（{m.layer === AI_LAYER ? `AI · ${aiScope(m.rule)}` : m.rule === 'FINAL' ? '其他所有' : plain(m.category)}）</span></li>
       })}
     </ul>
   )

@@ -14,6 +14,11 @@ import { AccessPanel } from './ai-access'
 import { RetryRunDialog } from './ai-run'
 import { Problems } from './traffic'
 import { MineTab } from './mine'
+import { Order } from './order'
+import { Board } from './board'
+import { makeEditing } from './editing'
+import { MatchOrigin } from './match'
+import { ManualCopy } from './manual-copy'
 
 // Render the existing form's confirmation surface without the browser-only portal.
 vi.mock(import('../ui'), async (original) => ({
@@ -145,24 +150,44 @@ it('keeps whole-instance visibility without offering a routing analysis or a fai
   expect(render(<AIPage />, { settings: { ...settings, scope } })).toContain('开始分析')
 })
 
-it('only offers manual copies that leave the AI suffix anchor intact', () => {
-  const client = new QueryClient()
-  for (const layers of [[], [AI_LAYER]]) client.setQueryData(['view', layers], { sections: [], categories: [], problems: [] })
-  const renderRule = (rule: string) => {
-    const config: Config = {
-      base: { url: '', intervalHours: 24, useProxy: false }, defaultLine: '', knownCategories: null,
-      devices: [], lines: [], test: { url: '', interval: 300, tolerance: 50 },
-      layers: [{ id: AI_LAYER, name: 'AI', overlay: {
-        categories: [{ op: 'add', name: 'group', target: { kind: 'direct' } }],
-        sections: [{ op: 'add', id: 'own:ai', category: 'group', rules: [rule] }],
-      } }],
-    }
-    return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/traffic?open=group']}><MineTab c={config} /></MemoryRouter></QueryClientProvider>)
+const aiGroup = 'AI-123-src-456'
+const aiRule = 'DOMAIN-REGEX,^(?:cdn[0-9]+)\\.example\\.org$'
+const config: Config = {
+  base: { url: '', intervalHours: 24, useProxy: false }, defaultLine: '', knownCategories: null,
+  devices: [], lines: [], test: { url: '', interval: 300, tolerance: 50 },
+  layers: [{ id: AI_LAYER, name: 'AI', overlay: {
+    categories: [{ op: 'add', name: aiGroup, target: { kind: 'direct' } }],
+    sections: [{ op: 'add', id: 'ai-rule-a', category: aiGroup, rules: [aiRule] }],
+  } }],
+}
+
+it('separates AI management but keeps readable matches and order, including AI-only configs', () => {
+  const v: View = { final: 'final', problems: [], skipped: {},
+    categories: [aiGroup, 'AI-自建', 'final'].map((name, i) => ({ name, origin: i ? '' : AI_LAYER, target: { kind: 'direct' } })),
+    sections: [aiGroup, 'AI-自建'].map((category, i) => ({ category, id: i ? 'other' : 'ai-rule-a', origin: i ? '' : AI_LAYER, changedBy: [], count: 1, url: '' })),
   }
-  expect(renderRule('DOMAIN,cdn.example.org')).toContain('>复制为人工覆盖</button>')
-  const suffix = renderRule('DOMAIN-SUFFIX,example.org')
-  expect(suffix).toContain('example.org')
-  expect(suffix).not.toContain('>复制为人工覆盖</button>')
+  const e = makeEditing(config, v)
+  const board = render(<Board v={v} e={e} show={aiGroup} />)
+  expect(board).toContain('AI-自建')
+  expect(board).not.toContain(aiGroup)
+  const mine = render(<MineTab c={config} />, {}, `/traffic?tab=mine&layer=${AI_LAYER}&open=${aiGroup}`)
+  expect(mine).toContain('/ai?tab=rules')
+  expect(mine).not.toContain(aiGroup)
+  const order = render(<Order v={v} e={e} />)
+  expect(order).toContain('example.org')
+  expect(order.indexOf('example.org')).toBeLessThan(order.indexOf('AI-自建'))
+  expect(order).not.toMatch(/AI-123|拖动 example.org/)
+  expect(order).toContain('AI · 只读')
+  const match = render(<MatchOrigin m={{ host: 'cdn1.example.org', rule: aiRule, category: aiGroup, section: 'ai-rule-a', layer: AI_LAYER, target: { kind: 'direct' } }} />)
+  expect(match).toContain('/ai?tab=rules&amp;rule=ai-rule-a')
+  expect(match).toContain('example.org')
+  expect(match).not.toContain(aiGroup)
+})
+
+it('only offers manual copies that leave the AI suffix anchor intact', () => {
+  const copy = (rule: string) => render(<ManualCopy c={config} section="ai-rule-a" rule={rule} />)
+  expect(copy('DOMAIN,cdn.example.org')).toContain('>复制为人工覆盖</button>')
+  expect(copy('DOMAIN-SUFFIX,example.org')).not.toContain('>复制为人工覆盖</button>')
 })
 
 it('collapses inactive access forms and shows device grants on active token cards', () => {

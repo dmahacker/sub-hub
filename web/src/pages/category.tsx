@@ -26,7 +26,7 @@ export function CategorySheet({ x, v, e, onClose }: { x: Category; v: View; e: E
     <Sheet title={name} onClose={onClose} subtitle={<><Dot color={to.color ?? x.target.kind} />走{to.text}</>}>
       {last ? <p className="muted">其他分类都不包含的网站，走这里。把它拖到别的线路，就能改变这些网站的去向。</p> : (
         <>
-          {x.origin === AI_LAYER ? <p className="muted">AI 专用层只读，可在“我的规则”查看。</p> : adding
+          {x.origin === AI_LAYER ? <p className="muted">AI 专用层只读，可在<Link to="/ai?tab=rules">已发布规则</Link>查看。</p> : adding
             ? <ConditionForm submit="添加" onCancel={() => setAdding(false)} onSubmit={(rules) => e.edit((c, layer) => addRules(c, layer, newId('own:'), x.name, rules, e.order), `已添加到 ${name}`)} />
             : <Button onClick={() => setAdding(true)}><Plus size={16} aria-hidden />添加网站</Button>}
           <Contents x={x} e={e} />
@@ -92,7 +92,7 @@ function Contents({ x, e }: { x: Category; e: Editing }) {
           }
           return (
             <li key={text}>
-              <span className="grow break">{shown}{note && <span className="muted small"> {note}</span>}{r.now && <span className="warn-text small"> 已归到 {plain(r.now)}</span>}</span>
+              <span className="grow break">{shown}{note && <span className="muted small"> {note}</span>}{r.now && <span className="warn-text small"> 已归到 {e.c.layers.find((l) => l.id === AI_LAYER)?.overlay.categories?.some((x) => x.name === r.now) ? <Link to="/ai?tab=rules">AI 规则</Link> : plain(r.now)}</span>}</span>
               {r.origin === AI_LAYER || x.origin === AI_LAYER ? <span className="tag">AI · 只读</span> : <>
                 {r.own && <span className="tag">自己加的</span>}
                 {start && <IconButton label={`修改 ${shown}`} onClick={() => setEditing(text)}><Pencil size={14} /></IconButton>}

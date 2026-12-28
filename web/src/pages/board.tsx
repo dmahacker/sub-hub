@@ -40,10 +40,11 @@ export function Board({ v, e, hit, show }: { v: View; e: Editing; hit?: string; 
   )
 
   const zones = routes(v, e.c, true)
-  const lost = v.categories.filter((x) => !zones.some((z) => z.stations.includes(x)))
+  const visible = v.categories.filter((x) => x.origin !== AI_LAYER)
+  const lost = visible.filter((x) => !zones.some((z) => z.stations.includes(x)))
   const drop = ({ active, over }: DragEndEvent) => {
     setDragged('')
-    const x = v.categories.find((y) => y.name === active.id)
+    const x = visible.find((y) => y.name === active.id)
     const zone = zones.find((z) => z.key === over?.id)
     if (!x || !zone || routeOf(x.target, e.c) === zone.key) return
     const target: Target = zone.line ? { kind: 'line', line: zone.line.id } : { kind: zone.key as 'direct' | 'reject' }
@@ -57,8 +58,8 @@ export function Board({ v, e, hit, show }: { v: View; e: Editing; hit?: string; 
   const chip = (x: Category) => (
     <Chip key={x.name} x={x} last={x.name === v.final} changed={changedIn(x, v).length > 0} fixed={x.origin === AI_LAYER || e.above.includes(x.targetFrom ?? '')} open={open === x.name} hit={hit === x.name} onOpen={() => setOpen(open === x.name ? '' : x.name)} />
   )
-  const moving = v.categories.find((x) => x.name === dragged)
-  const opened = v.categories.find((x) => x.name === open)
+  const moving = visible.find((x) => x.name === dragged)
+  const opened = visible.find((x) => x.name === open)
   return (
     <>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={({ active }) => setDragged(String(active.id))} onDragCancel={() => setDragged('')} onDragEnd={drop}
@@ -95,7 +96,7 @@ function Zone({ z, sources, from, chips }: { z: Route; sources: Source[]; from: 
   return (
     <section ref={setNodeRef} className={`zone ${isOver && !from ? 'over' : ''}`} data-color={z.color} data-zone={z.key} aria-label={z.name}>
       <RouteHead r={z} sources={sources} />
-      <div className="chips">{chips.length ? chips : <span className="muted small">还没有流量走这里</span>}</div>
+      <div className="chips">{chips.length ? chips : <span className="muted small">暂无普通分类</span>}</div>
     </section>
   )
 }
