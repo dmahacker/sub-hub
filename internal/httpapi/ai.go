@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"subhub/internal/airuntime"
 	"subhub/internal/aitext"
+	"subhub/internal/aitrace"
 	"subhub/internal/assistant"
 	"subhub/internal/model"
 	"subhub/internal/service"
@@ -264,21 +265,26 @@ func (s *server) executeAI(ctx context.Context, cfg assistant.Settings, a assist
 	case "policy":
 		prompt = "请根据当前分流和流量推断整体策略及每条线路用途，说明依据和不确定处，调用 suggest_policy 提交草案，不要提交规则。\n" + prompt
 	case "analysis":
-		prompt = "分析当前分流是否合理。有明确依据时，先 simulate_changes，再 propose_changes 提交待审核的调整。\n" + prompt
+		prompt = "分析当前分流是否合理。若策略尚未确认（version=0）或没有启用 AI 专用层，直接输出诊断和建议，不要调用模拟和提案工具。否则仅在有明确依据时，先 simulate_changes，再 propose_changes 提交待审核的调整。优先查询汇总，再按需下钻，最多调用 24 次工具；不要重复获取相同数据。\n" + prompt
 	}
 	if run.Previous != "" {
 		prev, err := s.ai.Previous(a, run.Previous)
 		if err != nil {
-			return "", err
+			return "", aitrace.New("permission")
 		}
 		prompt += "\n上一轮问题与回答（仅供参考）：\n" + prev.Prompt + "\n" + prev.Answer
 	}
 	if run.Proposal != "" {
 		parent, err := s.ai.Parent(a, run.Proposal)
 		if err != nil {
-			return "", err
+			return "", aitrace.New("permission")
 		}
 		prompt += "\n重新评估这份旧提案（仅供参考）：" + parent.Title + "\n" + string(parent.Changes) + "\n反馈：" + parent.Feedback
 	}
-	return airuntime.Chat(ctx, modelConfig(cfg), system, prompt, aiTools(a.Write), s.toolCaller(a))
+	return airuntime.ChatTraced(ctx, modelConfig(cfg), system, prompt, aiTools(a.Write), s.toolCaller(a), func(step aitrace.Step) error {
+		if err := s.ai.Report(a, step); err != nil {
+			return aitrace.New("storage")
+		}
+		return nil
+	})
 }

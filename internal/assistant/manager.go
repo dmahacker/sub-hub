@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"subhub/internal/aitrace"
 	"subhub/internal/store"
 )
 
@@ -51,18 +52,20 @@ type Policy struct {
 }
 
 type Run struct {
-	ID           string    `json:"id"`
-	Kind         string    `json:"kind"`
-	Prompt       string    `json:"prompt"`
-	Answer       string    `json:"answer"`
-	Status       string    `json:"status"`
-	Error        string    `json:"error"`
-	At           time.Time `json:"at"`
-	EvidenceFrom time.Time `json:"evidenceFrom"`
-	Source       string    `json:"source"`
-	Previous     string    `json:"previous,omitempty"`
-	Proposal     string    `json:"proposal,omitempty"`
-	Scope        Scope     `json:"scope"`
+	ID           string         `json:"id"`
+	Kind         string         `json:"kind"`
+	Prompt       string         `json:"prompt"`
+	Answer       string         `json:"answer"`
+	Status       string         `json:"status"`
+	Error        string         `json:"error"`
+	At           time.Time      `json:"at"`
+	Steps        []aitrace.Step `json:"steps,omitempty"`
+	DurationMs   int64          `json:"durationMs,omitempty"`
+	EvidenceFrom time.Time      `json:"evidenceFrom"`
+	Source       string         `json:"source"`
+	Previous     string         `json:"previous,omitempty"`
+	Proposal     string         `json:"proposal,omitempty"`
+	Scope        Scope          `json:"scope"`
 }
 
 type Proposal struct {
@@ -144,10 +147,22 @@ func New(st *store.Store, now func() time.Time) (*Manager, error) {
 
 // Only when no worker is running: on startup or after exhausting finish retries.
 func recoverRuns(tx *sql.Tx) error {
-	_, err := tx.Exec(`DELETE FROM ai_records WHERE staged<>'';
- UPDATE ai_records SET body=json_set(body,'$.status','failed','$.error','运行中断')
- WHERE kind='run' AND body->>'status'='running'`)
-	return err
+	if _, err := tx.Exec(`DELETE FROM ai_records WHERE staged<>''`); err != nil {
+		return err
+	}
+	runs, err := list[Run](tx, `SELECT body FROM ai_records WHERE kind='run' AND body->>'status'='running'`)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		r.Status, r.Error = "failed", "运行中断"
+		// Downtime is not execution time. Never estimate the missing duration.
+		r.interrupt("interrupted", time.Time{})
+		if err := updateRecord(tx, r.ID, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Caller holds mu. Keep the abandoned id until cleanup commits, so cancellation

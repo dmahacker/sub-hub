@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"subhub/internal/airuntime"
+	"subhub/internal/aitrace"
 	"subhub/internal/assistant"
 	"subhub/internal/evidence"
 	"subhub/internal/model"
@@ -22,7 +23,7 @@ type schema = map[string]any
 
 func aiTools(write bool) []airuntime.Tool {
 	text := schema{"type": "string"}
-	number := schema{"type": "integer"}
+	limit := schema{"type": "integer", "minimum": 1, "maximum": 100}
 	list := schema{"type": "array", "items": text}
 	object := func(props schema, required ...string) schema {
 		o := schema{"type": "object", "properties": props, "additionalProperties": false}
@@ -36,7 +37,7 @@ func aiTools(write bool) []airuntime.Tool {
 		"domain": text, "line": text, "layer": text, "section": text, "before": text, "category": text}, "action")}
 	tools := []airuntime.Tool{
 		{Name: "get_routing", Description: "读取已发布线路、所授权设备的规则和确认的策略。使用此处的引用，勿猜测标识。", InputSchema: object(schema{})},
-		{Name: "query_traffic", Description: "按时间等维度分组查询授权内统计；默认近7天，from/to 为整分钟 RFC3339，filters 使用行 key。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": number, "offset": number, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
+		{Name: "query_traffic", Description: "按单一维度分组查询授权内统计。默认最近7天（授权不足7天则取授权范围），建议省略 from/to、instances 和 timezone；指定时用整分钟 RFC3339、授权实例 ID 和 IANA 时区。limit 默认30，最多100；filters 使用行 key 数组。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": limit, "offset": schema{"type": "integer", "minimum": 0}, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
 		{Name: "explain_route", Description: "解释指定订阅设备下完整域名的命中路径。", InputSchema: object(schema{"domain": text, "device": text}, "domain", "device")},
 		{Name: "list_versions", Description: "查询授权时间窗内包含授权设备的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
 		{Name: "simulate_changes", Description: "模拟，不能发布。set: domain + line(线路ID或direct)，remove: domain。手写规则每次仅一个操作：manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
@@ -73,15 +74,24 @@ func (s *server) toolCaller(a assistant.Access) airuntime.Call {
 	allowed := aiTools(a.Write)
 	return func(ctx context.Context, name string, args json.RawMessage) (any, error) {
 		if ctx.Err() != nil || s.ai.Check(a) != nil || !slices.ContainsFunc(allowed, func(t airuntime.Tool) bool { return t.Name == name }) {
-			return nil, errTool
+			return nil, aitrace.New("permission")
 		}
 		value, err := s.callTool(ctx, a, name, args)
-		if err != nil || ctx.Err() != nil || s.ai.Check(a) != nil {
-			return nil, errTool
+		if ctx.Err() != nil || s.ai.Check(a) != nil {
+			return nil, aitrace.New("permission")
+		}
+		if err != nil {
+			if aitrace.Public(err) != "" {
+				return nil, err
+			}
+			return nil, aitrace.New("tool")
 		}
 		b, err := json.Marshal(value)
-		if err != nil || len(b) > 256<<10 {
-			return nil, errors.New("工具结果过大，请缩小查询范围")
+		if err != nil {
+			return nil, aitrace.New("tool")
+		}
+		if len(b) > 256<<10 {
+			return nil, aitrace.New("large")
 		}
 		return value, nil
 	}
@@ -94,10 +104,20 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 	case "query_traffic":
 		var q stats.Query
 		if toolInput(args, &q) != nil || q.GroupBy == "" {
-			return nil, errTool
+			return nil, aitrace.New("query")
 		}
 		if s.StatsDB == nil || len(scope.Instances) == 0 {
 			return schema{"available": false, "message": "无可用统计，仅可静态分析"}, nil
+		}
+		for _, ids := range [][]string{q.Instances, q.Filters["instance"]} {
+			for _, id := range ids {
+				if !slices.Contains(scope.Instances, id) {
+					return nil, aitrace.New("permission")
+				}
+			}
+		}
+		if q.Limit < 0 || q.Limit > 100 {
+			return nil, aitrace.New("limit")
 		}
 		if q.Timezone == "" {
 			q.Timezone = "UTC"
@@ -109,9 +129,13 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			q.From = now.Truncate(time.Minute).Add(-time.Duration(min(7, scope.Days)) * 24 * time.Hour)
 		}
 		if err := s.ai.NoteEvidence(a, q.From); err != nil {
-			return nil, err
+			return nil, aitrace.New("permission")
 		}
-		return s.StatsDB.AIQuery(ctx, scope, now, q)
+		result, err := s.StatsDB.AIQuery(ctx, scope, now, q)
+		if errors.Is(err, stats.ErrInvalidQuery) {
+			return nil, aitrace.New("query")
+		}
+		return result, err
 	case "list_versions":
 		if toolInput(args, &struct{}{}) != nil || len(scope.Devices) == 0 {
 			return nil, errTool
@@ -129,7 +153,7 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 	switch name {
 	case "get_routing":
 		if toolInput(args, &struct{}{}) != nil {
-			return nil, errTool
+			return nil, aitrace.New("params")
 		}
 		view, err := routing.View(cfg, a.Scope.Devices, s.Service.AIResolve)
 		if err != nil {
@@ -138,8 +162,11 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		return schema{"version": base, "routing": view, "policy": toolPolicy(cfg, policy), "days": scope.Days, "instances": scope.Instances, "now": now.Truncate(time.Minute)}, nil
 	case "explain_route":
 		var q struct{ Domain, Device string }
-		if toolInput(args, &q) != nil || !slices.Contains(a.Scope.Devices, q.Device) {
-			return nil, errTool
+		if toolInput(args, &q) != nil || q.Device == "" || q.Domain == "" {
+			return nil, aitrace.New("params")
+		}
+		if !slices.Contains(a.Scope.Devices, q.Device) {
+			return nil, aitrace.New("permission")
 		}
 		return routing.Explain(cfg, q.Device, q.Domain, s.Service.AIResolve)
 	case "suggest_policy":
@@ -152,7 +179,7 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		p := assistant.Policy{Global: in.Global, Lines: in.Lines, Version: policy.Version}
 		if err := policyCovers(cfg, p); err != nil {
-			return nil, err
+			return nil, aitrace.New("params")
 		}
 		return schema{"pending": true}, s.ai.Suggest(a, p)
 	case "simulate_changes", "propose_changes":
@@ -161,7 +188,10 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			Changes             []routing.Change
 		}
 		if toolInput(args, &in) != nil || len(in.Changes) == 0 || len(in.Changes) > 32 {
-			return nil, errTool
+			return nil, aitrace.New("params")
+		}
+		if name == "propose_changes" && (policy.Version == 0 || policyCovers(cfg, policy) != nil) {
+			return nil, aitrace.New("policy")
 		}
 		fp, err := s.Store.InputsFingerprint()
 		if err != nil {
@@ -184,7 +214,7 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			}
 			return report, nil
 		}
-		if !a.Write || policy.Version == 0 || policyCovers(cfg, policy) != nil || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
+		if !a.Write || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
 			return nil, errTool
 		}
 		if err = s.Service.CheckAIOutput(ctx, next, res.Devices); err != nil {

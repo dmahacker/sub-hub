@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"subhub/internal/aitrace"
+	"subhub/internal/store"
 )
 
 func (m *Manager) SetExecutor(f Executor) {
@@ -233,12 +236,20 @@ func (m *Manager) finalize(id string, finish func() error) {
 	}
 }
 
-func abort(tx *sql.Tx, id string) error {
+func (m *Manager) abort(tx *sql.Tx, id string) error {
 	if _, err := tx.Exec(`DELETE FROM ai_records WHERE staged=?`, id); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE ai_records SET body=json_set(body,'$.status','cancelled') WHERE id=? AND kind='run' AND body->>'status'='running'`, id)
-	return err
+	r, err := m.run(tx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil || r.Status != "running" {
+		return err
+	}
+	r.Status = "cancelled"
+	r.interrupt("cancelled", m.now())
+	return updateRecord(tx, id, r)
 }
 
 func (m *Manager) Cancel(id string) error {
@@ -247,7 +258,7 @@ func (m *Manager) Cancel(id string) error {
 	if id == "" || (id != m.active && id != m.abandoned) {
 		return errStale
 	}
-	if err := m.st.AssistantTx(func(tx *sql.Tx) error { return abort(tx, id) }); err != nil {
+	if err := m.st.AssistantTx(func(tx *sql.Tx) error { return m.abort(tx, id) }); err != nil {
 		return err
 	}
 	if id == m.abandoned {
@@ -275,6 +286,13 @@ func (m *Manager) finish(ctx context.Context, id, answer string, execErr error) 
 			// Never persist raw transport/tool errors, which may include credentials.
 			r.Status = "failed"
 			r.Error = "AI 运行失败"
+			if safe := aitrace.Public(execErr); safe != "" {
+				r.Error = safe
+			} else if errors.Is(execErr, context.DeadlineExceeded) {
+				r.Error = "AI 运行超时"
+			} else if len(answer) > 128<<10 {
+				r.Error = "模型回答过长，请缩小分析范围"
+			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				r.Error = "AI 运行超时"
 			}
@@ -299,6 +317,7 @@ func (m *Manager) finish(ctx context.Context, id, answer string, execErr error) 
 				return err
 			}
 		}
+		r.interrupt(r.Status, m.now())
 		return updateRecord(tx, id, r)
 	})
 }

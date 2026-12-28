@@ -102,7 +102,7 @@ func (m *Manager) SaveSettings(s Settings) error {
 			}
 			if m.active != "" {
 				cancel = true
-				if err := abort(tx, m.active); err != nil {
+				if err := m.abort(tx, m.active); err != nil {
 					return err
 				}
 			}
