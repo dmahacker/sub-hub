@@ -19,6 +19,7 @@ type Resolve func(model.Config, []string) (rules.Resolved, error)
 
 type Change struct {
 	Action   string `json:"action"`
+	Name     string `json:"name,omitempty"` // Display metadata only, never compiled into a rule.
 	Domain   string `json:"domain,omitempty"`
 	Match    string `json:"match,omitempty"`
 	Pattern  string `json:"pattern,omitempty"`

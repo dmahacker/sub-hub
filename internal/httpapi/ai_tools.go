@@ -11,6 +11,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"subhub/internal/aitext"
 
 	"subhub/internal/airuntime"
 	"subhub/internal/aitrace"
@@ -41,6 +45,7 @@ func aiTools(write bool) []airuntime.Tool {
 			"domain":  schema{"type": "string", "description": "完整 ASCII 域名，动态匹配时为指定父域（不可为公共后缀）"},
 			"match":   schema{"type": "string", "enum": []string{"suffix", "keyword", "regex"}, "description": "suffix 含父域及任意深度子域，不传 pattern；keyword 和 regex 必须传 pattern，只匹配父域左侧的相对主机名，不含父域本身"},
 			"pattern": schema{"type": "string", "minLength": 1, "maxLength": 128, "description": `keyword 为小写字母、数字、连字符组成的字面子串；regex 为受限全匹配，点写作 \.，不加锚点或父域`},
+			"name":    schema{"type": "string", "minLength": 1, "maxLength": 40, "description": "set 请提供简短用途名，如 Google Play 下载。随已发布规则长期保留，不写流量证据、凭据或地址。"},
 			"line":    text, "layer": text, "section": text, "before": text, "category": text,
 		}, "action")}
 	tools := []airuntime.Tool{
@@ -95,7 +100,7 @@ func (in *changeInput) decode(args json.RawMessage, propose bool) error {
 		*s = token.String()
 		if *s == "" {
 			switch d.StackPointer().LastToken() {
-			case "match", "pattern", "title", "reason", "risk":
+			case "match", "pattern", "title", "reason", "risk", "name":
 				return errTool
 			}
 			emptyField = true // older exact changes may include unused empty fields
@@ -112,6 +117,11 @@ func (in *changeInput) decode(args json.RawMessage, propose bool) error {
 		}
 	} else if in.Title != "" || in.Reason != "" || in.Risk != "" {
 		return aitrace.New("params")
+	}
+	for _, c := range in.Changes {
+		if c.Name != "" && (c.Action != "set" || strings.TrimSpace(c.Name) != c.Name || utf8.RuneCountInString(c.Name) > 40 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 || aitext.Sensitive(c.Name)) {
+			return aitrace.New("params")
+		}
 	}
 	return nil
 }

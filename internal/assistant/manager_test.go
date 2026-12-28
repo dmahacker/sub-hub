@@ -134,6 +134,7 @@ func TestPolicyCASSubmissionAndRevocation(t *testing.T) {
 	p.Version = 7
 	id := must[string](t)(m.Submit(a, p))
 	p.Reason = "new reason"
+	p.Changes = json.RawMessage(`[{"domain":"a.example","name":"用途"},{"domain":"b.example"}]`)
 	if must[string](t)(m.Submit(a, p)) != id {
 		t.Fatal("duplicate proposal")
 	}

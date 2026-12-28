@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"subhub/internal/routing"
 )
 
 func policy(tx *sql.Tx) (Policy, error) {
@@ -170,7 +172,14 @@ func (m *Manager) Submit(a Access, in Proposal) (string, error) {
 		}
 		// A model retry may rephrase its justification. Identity is the operation,
 		// not the prose, within this authenticated run and baseline.
-		key := []any{a.RunID, base, current.Version, p.Manual, p.Changes}
+		var ops []routing.Change
+		if err := json.Unmarshal(p.Changes, &ops); err != nil {
+			return errInvalid
+		}
+		for i := range ops {
+			ops[i].Name = ""
+		}
+		key := []any{a.RunID, base, current.Version, p.Manual, ops}
 		id, err = insertRecord(tx, "proposal", p.ID, p.At, p, run.ID, key)
 		return err
 	})

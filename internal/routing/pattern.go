@@ -102,6 +102,19 @@ func (p Pattern) Matches(host string) bool {
 	}
 }
 
+// DescribeRule decodes the stored scope for display, not for authorization.
+func DescribeRule(text string) Pattern {
+	r, err := rules.ParseRule(text)
+	if err != nil {
+		return Pattern{}
+	}
+	if r.Type == "DOMAIN" {
+		return Pattern{Domain: r.Value}
+	}
+	p, _ := patternFromRule(r)
+	return p
+}
+
 func (p Pattern) Rule() rules.Rule { return p.rule }
 
 // patternFromRule verifies the complete representation, not its provenance.

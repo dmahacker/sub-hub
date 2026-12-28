@@ -164,7 +164,16 @@ func (s *server) review(ctx context.Context, action string, in approvalRequest) 
 			if err != nil || fp != preview.inputs {
 				return staleAI
 			}
-			return consume(tx, v)
+			if err := consume(tx, v); err != nil {
+				return err
+			}
+			var routes []routing.Route
+			if !preview.Truncated {
+				for _, row := range preview.Routes {
+					routes = append(routes, row.Route)
+				}
+			}
+			return store.LabelRules(tx, v, preview.cfg, group, routes)
 		}
 		meta := store.PublishMeta{Title: "AI 分流提案发布", Source: p.Source, ProposalID: p.ID}
 		version, err = s.Service.PublishCandidate(ctx, preview.cfg, preview.base, preview.revision, meta, guard)

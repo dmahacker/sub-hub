@@ -10,6 +10,32 @@ import (
 	"subhub/internal/model"
 )
 
+func TestCatalogHistory(t *testing.T) {
+	dir := t.TempDir()
+	st := open(t, dir)
+	cfg := model.Config{Layers: []model.Layer{{ID: "subhub-ai-v1", Overlay: model.Overlay{Categories: []model.CategoryOp{{Op: "add", Name: "cat", Target: &model.Target{Kind: "direct"}}}, Sections: []model.SectionOp{{Op: "add", ID: "a", Category: "cat", Rules: []string{"DOMAIN,x.test"}}}}}}}
+	must[int64](t)(st.Publish(model.Config{}, time.Now()))
+	must[int64](t)(st.Publish(cfg, time.Now()))
+	must[int64](t)(st.Publish(cfg, time.Now()))
+	must[sql.Result](t)(st.db.Exec(`UPDATE version_meta SET source='mcp:abc',proposal_id='one' WHERE version=2; DROP TABLE ai_rule_origins`))
+	st = open(t, dir)
+	check := func(v int64) {
+		t.Helper()
+		rows, err := st.PublishedRules(cfg, v)
+		if err != nil || len(rows) != 1 || rows[0].ProposalID != "one" || rows[0].Version != 2 || rows[0].Domain != "x.test" {
+			t.Fatal(rows, err)
+		}
+	}
+	check(3)
+	must[int64](t)(st.Publish(model.Config{}, time.Now()))
+	_, rev, _ := st.Draft()
+	fp := must[string](t)(st.InputsFingerprint())
+	check(must[int64](t)(st.CommitPublication(cfg, time.Now(), Publication{Base: 4, Revision: rev, Inputs: fp, PublishMeta: PublishMeta{Rollback: 3}})))
+	for range 22 {
+		check(must[int64](t)(st.Publish(cfg, time.Now())))
+	}
+}
+
 func TestHistoryLegacyDatabase(t *testing.T) {
 	dir := t.TempDir()
 	db := must[*sql.DB](t)(sql.Open("sqlite", filepath.Join(dir, FileName)))

@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS version_meta (
  undo INTEGER NOT NULL DEFAULT 0, rollback INTEGER NOT NULL DEFAULT 0,
  revision INTEGER NOT NULL DEFAULT 0, stamp TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS ai_rule_origins (
+ version INTEGER PRIMARY KEY REFERENCES versions(version) ON DELETE CASCADE,
+ origins TEXT NOT NULL
+);
 INSERT OR IGNORE INTO version_meta(version,parent,source,title)
  SELECT version,version-1,'unknown','旧版发布' FROM versions;
 CREATE TABLE IF NOT EXISTS input_generation(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
@@ -145,6 +149,9 @@ func (s *Store) CommitPublication(cfg model.Config, at time.Time, p Publication)
 		}
 		if _, err = tx.Exec(`INSERT INTO version_meta(version,parent,source,title,approver,proposal_id,undo,rollback,revision,stamp)
  VALUES(?,?,?,?,'admin',?,?,?,?,?)`, v, base, p.Source, p.Title, p.ProposalID, p.Undo, p.Rollback, rev, p.Stamp); err != nil {
+			return err
+		}
+		if err := snapshotOrigins(tx, v, base, at, p.PublishMeta, cfg); err != nil {
 			return err
 		}
 		if p.Guard != nil {

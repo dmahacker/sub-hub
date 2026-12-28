@@ -210,6 +210,14 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 	if err != nil || out.ConfigVersion != 4 || !strings.Contains(string(out.Content), rule) || aiGet(e)["version"] != float64(4) {
 		t.Fatalf("wrong generated subscription: %v", err)
 	}
+	catalog, ok := aiGet(e)["publishedRules"].([]any)
+	if !ok || len(catalog) != 1 {
+		t.Fatalf("missing dynamic rule: %v", catalog)
+	}
+	row := catalog[0].(aiMap)
+	if row["domain"] != dynamicDomain || row["match"] != "regex" || row["pattern"] != dynamicPattern || row["rule"] != rule || row["previous"] != "l1" || row["proposalId"] != p["id"] {
+		t.Fatal(row)
+	}
 	var hit aiMap
 	aiToolText(t, call("explain_route", aiMap{"device": "d1", "domain": future}), &hit)
 	if hit["parent"] != dynamicDomain || hit["match"] != "regex" || hit["pattern"] != dynamicPattern || hit["line"] != "direct" {
@@ -242,6 +250,9 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 	aiPost(e, "approve-manual", remove)
 	if out, err := e.st.Output("d1"); err != nil || out.ConfigVersion != 5 || strings.Contains(string(out.Content), rule) {
 		t.Fatal("dynamic remove did not regenerate the subscription")
+	}
+	if rows := aiGet(e)["publishedRules"].([]any); len(rows) != 0 {
+		t.Fatalf("removed rule still listed: %v", rows)
 	}
 }
 

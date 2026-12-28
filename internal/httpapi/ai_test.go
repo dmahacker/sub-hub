@@ -548,3 +548,40 @@ func TestAISharedToolsAndStaleApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestAICatalog(t *testing.T) {
+	e := aiSetup(t)
+	call := aiMCP(e, aiMap{"devices": []string{"d1"}})
+	aiPost(e, "policy", aiMap{"global": "下载直连", "lines": aiMap{"l1": "主力"}})
+	changes := []aiMap{{"action": "set", "domain": "example.org", "line": "direct", "name": "文档"}, {"action": "set", "domain": "download.example.com", "line": "direct", "name": "软件下载"}}
+	params := aiMap{"title": "不长期保存的标题", "reason": "不长期保存的依据", "risk": "低", "changes": changes}
+	var p aiMap
+	aiToolText(t, call("propose_changes", params), &p)
+	if rows := aiGet(e)["publishedRules"].([]any); len(rows) != 0 {
+		t.Fatal("pending proposal shown as published")
+	}
+	req := aiMap{"id": p["id"], "selected": []int{1}}
+	req["stamp"] = aiPost(e, "preview", req)["stamp"]
+	aiPost(e, "approve", req)
+	check := func() {
+		t.Helper()
+		rows, ok := aiGet(e)["publishedRules"].([]any)
+		if !ok || len(rows) != 1 {
+			t.Fatalf("expected only the selected group, got %v", rows)
+		}
+		r := rows[0].(aiMap)
+		if r["name"] != "软件下载" || r["domain"] != "download.example.com" || r["line"] != "direct" || r["version"] != float64(3) || r["proposalId"] != p["id"] || r["source"] != "MCP" || r["at"] == nil {
+			t.Fatal(r)
+		}
+	}
+	check()
+	aiPost(e, "clear", aiMap{})
+	check()
+	if body := e.do("GET", "/api/ai", nil).Body.String(); strings.Contains(body, "不长期保存") {
+		t.Fatal("retained private analysis")
+	}
+	out, err := e.st.Output("d1")
+	if err != nil || strings.Contains(string(out.Content), "软件下载") {
+		t.Fatal("metadata in output")
+	}
+}

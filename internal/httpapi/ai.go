@@ -15,6 +15,7 @@ import (
 	"subhub/internal/assistant"
 	"subhub/internal/model"
 	"subhub/internal/service"
+	"subhub/internal/store"
 )
 
 var aiUnavailable = httpError{http.StatusServiceUnavailable, "AI 存储暂不可用"}
@@ -45,7 +46,12 @@ func (s *server) aiState(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	rules, err := s.Store.PublishedRules(cfg, base)
+	if err != nil {
+		return err
+	}
 	out := struct {
+		PublishedRules []store.PublishedRule `json:"publishedRules"`
 		assistant.State
 		Devices   []aiDevice `json:"devices"`
 		Lines     []aiOption `json:"lines"`
@@ -56,8 +62,9 @@ func (s *server) aiState(w http.ResponseWriter, r *http.Request) error {
 		Revision  int64      `json:"revision"`
 	}{
 		State: state, Devices: []aiDevice{}, Lines: []aiOption{}, Instances: []aiOption{},
-		Layer: slices.ContainsFunc(cfg.Layers, func(l model.Layer) bool { return l.ID == service.AILayerID }),
-		Dirty: changed, Version: base, Revision: revision,
+		PublishedRules: rules,
+		Layer:          slices.ContainsFunc(cfg.Layers, func(l model.Layer) bool { return l.ID == service.AILayerID }),
+		Dirty:          changed, Version: base, Revision: revision,
 	}
 	for _, d := range cfg.Devices {
 		out.Devices = append(out.Devices, aiDevice{aiOption{d.ID, d.Name}, slices.Contains(d.Layers, service.AILayerID)})

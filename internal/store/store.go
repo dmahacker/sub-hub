@@ -116,7 +116,12 @@ func Open(dir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("打开数据库失败：%w", err)
 	}
-	return &Store{db}, nil
+	st := &Store{db}
+	if err := st.tx(backfillOrigins); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化规则来源失败：%w", err)
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
