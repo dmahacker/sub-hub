@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -192,8 +193,54 @@ func (s *Service) refreshGeoFile(ctx context.Context, g GeoFile, proxy string) e
 	}
 	s.generate.Lock() // not while a config is being checked
 	defer s.generate.Unlock()
-	if err := os.Rename(file, filepath.Join(s.geoDir, g.Name)); err != nil {
+	// The rename and SQLite write cannot be atomic. Invalidate the previous
+	// fingerprint first, including for callers reading through a transaction.
+	key := "geo-input:" + g.Name
+	if err := s.st.SetSetting(key, nil); err != nil {
 		return err
 	}
-	return s.st.SetSetting("geo-input:"+g.Name, sha256.Sum256(res.Body))
+	if err := os.Rename(file, filepath.Join(s.geoDir, g.Name)); err != nil {
+		s.geoDirty = true
+		return err
+	}
+	if err := s.st.SetSetting(key, sha256.Sum256(res.Body)); err != nil {
+		s.geoDirty = true
+		return err
+	}
+	return nil
+}
+
+// reconcileGeo runs during construction or under generate after a failed
+// refresh. A zero digest denotes an absent file, nil an interrupted update.
+func (s *Service) reconcileGeo() error {
+	s.geoDirty = true
+	for _, g := range s.geo {
+		key := "geo-input:" + g.Name
+		var saved *[sha256.Size]byte
+		found, err := s.st.Setting(key, &saved)
+		if err != nil {
+			return err
+		}
+		var digest [sha256.Size]byte
+		file, err := os.Open(filepath.Join(s.geoDir, g.Name))
+		if err == nil {
+			h := sha256.New()
+			_, err = io.Copy(h, file)
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+			copy(digest[:], h.Sum(nil))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		} else if !found {
+			continue
+		}
+		if saved == nil || *saved != digest {
+			if err := s.st.SetSetting(key, digest); err != nil {
+				return err
+			}
+		}
+	}
+	s.geoDirty = false
+	return nil
 }

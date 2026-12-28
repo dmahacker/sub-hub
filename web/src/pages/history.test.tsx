@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { publishDraft } from '../lib/data'
 import { HistoryDiff, comparison, historyAction } from './history'
+import { toast } from '../lib/toast'
 
 vi.mock('../lib/toast', () => ({ toast: vi.fn() }))
 
@@ -34,6 +35,18 @@ it('sends the displayed manual review instead of fetching a newer draft for conf
     expect(request).toHaveBeenCalledExactlyOnceWith('/api/publish', {
       method: 'POST', body: JSON.stringify({ revision: 17, stamp: 'shown' }),
     })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('shows the original publication receipt without attributing newer failures to it', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+    publishedVersion: 2, version: 3, devices: [{ name: 'newer', error: 'failed' }],
+  })))
+  try {
+    await publishDraft({ revision: 17, stamp: 'shown', devices: [] })
+    expect(toast).toHaveBeenLastCalledWith({ text: '已发布第 2 版，当前为第 3 版' })
   } finally {
     vi.unstubAllGlobals()
   }

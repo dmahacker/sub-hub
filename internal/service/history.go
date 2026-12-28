@@ -43,6 +43,15 @@ func stampFor(values ...any) string {
 	return hex.EncodeToString(hash[:])
 }
 
+func (s *Service) inputsLocked() (string, error) {
+	if s.geoDirty {
+		if err := s.reconcileGeo(); err != nil {
+			return "", fmt.Errorf("地理数据尚未同步：%w", err)
+		}
+	}
+	return s.st.InputsFingerprint()
+}
+
 type DraftReview struct {
 	Revision int64           `json:"revision"`
 	Stamp    string          `json:"stamp"`
@@ -61,7 +70,7 @@ func (s *Service) ReviewDraft() (DraftReview, error) {
 	if err != nil {
 		return review, err
 	}
-	inputs, err := s.st.InputsFingerprint()
+	inputs, err := s.inputsLocked()
 	if err != nil {
 		return review, err
 	}
@@ -73,7 +82,7 @@ func (s *Service) ReviewDraft() (DraftReview, error) {
 	if err != nil {
 		return review, err
 	}
-	endInputs, err := s.st.InputsFingerprint()
+	endInputs, err := s.inputsLocked()
 	if err != nil {
 		return review, err
 	}
@@ -132,7 +141,7 @@ func (s *Service) PublishReviewed(ctx context.Context, revision int64, stamp str
 	if err := s.ensureFeeds(ctx, draft, true); err != nil {
 		return 0, err
 	}
-	inputs, err := s.st.InputsFingerprint()
+	inputs, err := s.inputsLocked()
 	if err != nil {
 		return 0, err
 	}
@@ -190,7 +199,7 @@ func (s *Service) cleanBase() (model.Config, store.Publication, error) {
 		return current, p, errors.New("请先发布或放弃未发布的草稿")
 	}
 	p.Base, p.Revision = base, rev
-	p.Inputs, err = s.st.InputsFingerprint()
+	p.Inputs, err = s.inputsLocked()
 	return current, p, err
 }
 
@@ -311,7 +320,7 @@ func (s *Service) restoreLocked(ctx context.Context, meta store.PublishMeta, ver
 	if err := s.validateCandidate(ctx, cfg); err != nil {
 		return review, cfg, p, fmt.Errorf("无法恢复配置：%s", safeHistoryText(err.Error()))
 	}
-	end, err := s.st.InputsFingerprint()
+	end, err := s.inputsLocked()
 	if err != nil {
 		return review, cfg, p, err
 	}

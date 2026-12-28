@@ -74,3 +74,43 @@ func TestHistoryHandlers(t *testing.T) {
 		t.Fatal(status, err)
 	}
 }
+
+func TestHistoryManualRetryReturnsOriginalVersion(t *testing.T) {
+	var s server
+	e := setup(t, func(o *Options) { s.Options = *o })
+	e.signIn()
+	e.publish()
+	publish := func(raw []byte, want, current int64) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.wrap(s.publishReviewed)(w, httptest.NewRequest("POST", "/api/publish", bytes.NewReader(raw)))
+		var result struct{ PublishedVersion, Version int64 }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result.PublishedVersion != want || result.Version != current {
+			t.Errorf("expected receipt %d, live %d; got %d %s", want, current, w.Code, w.Body.String())
+		}
+	}
+	var lost []byte
+	for v := int64(2); v <= 3; v++ {
+		cfg, rev, err := s.Service.Draft()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Test.Interval++
+		if _, err := s.Service.SaveDraft(t.Context(), cfg, rev); err != nil {
+			t.Fatal(err)
+		}
+		review, err := s.Service.ReviewDraft()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish(raw, v, v)
+		if v == 2 {
+			lost = raw
+		}
+	}
+	publish(lost, 2, 3)
+}

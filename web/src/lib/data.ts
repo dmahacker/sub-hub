@@ -111,7 +111,11 @@ export function changeDraft(change: (c: Config) => Config, message?: string): Pr
 export function publishDraft({ revision, stamp }: DraftReview): Promise<void> {
   const result = queue.then(async () => {
     try {
-      const status = await api<Status>('POST', '/publish', { revision, stamp })
+      const status = await api<Status & { publishedVersion: number }>('POST', '/publish', { revision, stamp })
+      if (status.publishedVersion !== status.version) {
+        toast({ text: `已发布第 ${status.publishedVersion} 版，当前为第 ${status.version} 版` })
+        return
+      }
       const failed = status.devices.filter((d) => d.error).map((d) => d.name)
       toast(failed.length ? { text: `已发布，但 ${failed.join('、')} 没有更新，原因见页面顶部`, error: true } : { text: '已发布' })
     } finally {
