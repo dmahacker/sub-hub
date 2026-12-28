@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -247,6 +248,39 @@ func TestSharedDynamicRefreshSwitchesInputsBetweenDevices(t *testing.T) {
 	for _, id := range []string{"d1", "d2"} {
 		if out := e.output(id); out.Error != "" || !out.At.Equal(e.now) {
 			t.Errorf("%s did not refresh on stable inputs: %s", id, out.Error)
+		}
+	}
+}
+
+func TestSharedDynamicRefreshRecoversGeoAfterHashWriteFailure(t *testing.T) {
+	e := setup(t)
+	cfg := e.publishSharedAI(true, 0)
+	e.now = e.now.Add(time.Minute)
+
+	db, err := sql.Open("sqlite", filepath.Join(e.data, store.FileName))
+	e.ok(err)
+	defer func() { e.ok(db.Close()) }()
+	_, err = db.Exec(`CREATE TRIGGER fail_geo BEFORE INSERT ON settings WHEN NEW.key LIKE 'geo-input:%' AND NEW.value <> 'null' BEGIN SELECT RAISE(FAIL,'hash write failed'); END`)
+	e.ok(err)
+	e.web.set("/geo", "changed")
+	g := GeoFile{Name: e.geo[0].Name, URL: e.web.URL + "/geo", Type: "DOMAIN", Probe: "example.org"}
+	e.ok(os.MkdirAll(e.geoDir, 0700))
+	if err := e.refreshGeoFile(t.Context(), g, ""); err == nil || !strings.Contains(err.Error(), "hash write failed") {
+		t.Fatal("expected GEO hash write failure", err)
+	}
+	if _, err := e.st.InputsFingerprint(); err == nil || !e.geoDirty {
+		t.Fatal("interrupted GEO update did not invalidate inputs")
+	}
+
+	_, err = db.Exec(`DROP TRIGGER fail_geo`)
+	e.ok(err)
+	e.ok(e.Regenerate(t.Context()))
+	if _, err := e.st.InputsFingerprint(); err != nil || e.geoDirty {
+		t.Fatal("regeneration did not reconcile GEO inputs", err)
+	}
+	for _, device := range cfg.Devices {
+		if out := e.output(device.ID); out.Error != "" || !out.At.Equal(e.now) {
+			t.Errorf("%s did not refresh after GEO recovery: %s", device.ID, out.Error)
 		}
 	}
 }

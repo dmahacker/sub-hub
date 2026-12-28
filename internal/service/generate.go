@@ -233,7 +233,7 @@ func (s *Service) generateOutputs(ctx context.Context, cfg model.Config, version
 	var inputs string
 	if len(group) > 1 {
 		var err error
-		inputs, err = s.st.InputsFingerprint()
+		inputs, err = s.inputsLocked()
 		if err != nil {
 			return err
 		}
