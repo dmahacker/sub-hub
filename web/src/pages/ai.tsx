@@ -9,10 +9,11 @@ import { toast } from '../lib/toast'
 import { Button, Empty, Field, FormDialog, Loading, Notice, PageHeader } from '../ui'
 import { Access } from './ai-access'
 import { Proposals } from './ai-review'
+import { RetryRun, RunTrace } from './ai-run'
 import './ai.css'
 
 const tabs = [['', '诊断', MessagesSquare], ['proposals', '提案', FileCheck2], ['policy', '策略', Waypoints], ['access', '接入与授权', SlidersHorizontal]] as const
-const statusText: Record<string, string> = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消' }
+const statusText: Record<string, string> = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
 const kindText: Record<string, string> = { analysis: '分流分析', policy: '推断策略', chat: '对话' }
 const incomplete = (data: Workspace, policy: Policy) => !policy.global.trim() || data.lines.some(({ id }) => !policy.lines[id]?.trim())
 
@@ -41,17 +42,17 @@ export function AIPage() {
         {tab === 'access' && <Access data={data} />}
         {tab === 'policy' && <PolicyEditor key={data.policy.version} data={data} />}
         {tab === 'proposals' && !query.error && <Proposals data={data} id={params.get('proposal')} />}
-        {!tab && <Diagnosis data={data} runId={params.get('run')} />}
+        {!tab && <Diagnosis data={data} runId={params.get('run')} fetching={query.isFetching} load={async () => (await query.refetch({ throwOnError: true })).data} />}
       </div>
     </>
   )
 }
 
-function Diagnosis({ data, runId }: { data: Workspace; runId: string | null }) {
+function Diagnosis({ data, runId, fetching, load }: { data: Workspace; runId: string | null; fetching: boolean; load: () => Promise<Workspace | undefined> }) {
   const [clear, setClear] = useState(false)
   const [remove] = useAction(async () => { await aiPost('clear'); toast({ text: '已清除对话、分析和未确认的策略草案' }) })
-  const selected = runId && data.runs.find((r) => r.id === runId)
-  const runs = selected ? [selected] : data.runs
+  const selected = data.runs.find((r) => r.id === runId)
+  const runs = runId ? data.runs.filter((r) => r.id === runId) : data.runs
   return (
     <div className="ai-columns">
       <div className="stack">
@@ -60,9 +61,9 @@ function Diagnosis({ data, runId }: { data: Workspace; runId: string | null }) {
           <h2 className="grow">{runId ? '原分析' : '对话与分析'}</h2>
           {runId ? <Link to="/ai">返回全部记录</Link> : !!(data.runs.length || data.proposals.length || data.suggestions.length) && <Button kind="quiet" onClick={() => setClear(true)}>清除记录</Button>}
         </div>
-        {runId && !selected && <Notice kind="warn">没有找到这次分析，可能已过期或清除。</Notice>}
-        {!runs.length && <p className="muted">暂无记录。可以先问“哪些域名经常走兜底线路？”</p>}
-        {runs.map((r) => <RunCard key={r.id} run={r} data={data} />)}
+        {runId && !selected && (fetching ? <Loading /> : <Notice kind="warn">没有找到这次分析，可能已过期或清除。</Notice>)}
+        {!runId && !runs.length && <p className="muted">暂无记录。可以先问“哪些域名经常走兜底线路？”</p>}
+        {runs.map((r) => <RunCard key={r.id} run={r} data={data} load={load} />)}
         <p className="hint">对话和分析默认保留 35 天。到期或清除后，未审提案会失效。</p>
       </div>
       <div className="stack">
@@ -129,7 +130,7 @@ function Composer({ data, previous }: { data: Workspace; previous?: Run }) {
   )
 }
 
-function RunCard({ run: r, data }: { run: Run; data: Workspace }) {
+function RunCard({ run: r, data, load }: { run: Run; data: Workspace; load: () => Promise<Workspace | undefined> }) {
   const [cancel, busy] = useAction(() => aiPost('cancel', { id: r.id }))
   return (
     <article className="ai-panel stack">
@@ -143,6 +144,8 @@ function RunCard({ run: r, data }: { run: Run; data: Workspace }) {
       {r.prompt && <p className="ai-text ai-prompt">{r.prompt}</p>}
       {r.answer && <p className="ai-text">{r.answer}</p>}
       {r.error && <Notice kind="error">{r.error}</Notice>}
+      <RunTrace run={r} />
+      {r.status === 'failed' && <RetryRun run={r} data={data} load={load} />}
       <div className="inline small">
         {r.status === 'completed' && data.settings.enabled && <Link to={runLink(r.id)}>继续追问</Link>}
         {r.previous && <Link to={runLink(r.previous)}>上一轮</Link>}

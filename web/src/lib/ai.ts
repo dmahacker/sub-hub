@@ -6,7 +6,15 @@ export interface AISettings {
 }
 export interface Token extends Named { scope: Scope; write: boolean }
 export interface Policy { version: number; global: string; lines: Record<string, string> }
-export interface Run { id: string; scope?: Scope; kind?: string; previous?: string; proposal?: string; prompt: string; answer: string; status: string; error: string; at: string; source: string }
+export interface RunStep {
+  index: number; kind: string; name?: string; status: string; at?: string; durationMs?: number
+  input?: string; output?: string; error?: string
+  promptTokens?: number; completionTokens?: number; totalTokens?: number
+}
+export interface Run {
+  id: string; scope?: Scope; kind?: string; previous?: string; proposal?: string; prompt: string; answer: string; status: string; error: string; at: string; source: string
+  steps?: RunStep[]; durationMs?: number
+}
 export interface Change { action: string; domain?: string; line?: string; layer?: string; section?: string; category?: string; before?: string }
 export interface Proposal {
   id: string; title: string; reason: string; risk: string; source: string; status: string; at: string; base: number; manual: boolean
@@ -46,7 +54,7 @@ export function workspace(raw: Wire<Workspace>): Workspace {
   return {
     settings, version: raw.version, layer: raw.layer, dirty: raw.dirty, policy: policy(raw.policy), suggestions: (raw.suggestions ?? []).map(policy),
     instances: raw.instances ?? [], lines: raw.lines ?? [], devices: raw.devices ?? [],
-    runs: (raw.runs ?? []).map((r) => ({ ...r, scope: r.scope && scope(r.scope) })),
+    runs: (raw.runs ?? []).map((r) => ({ ...r, scope: r.scope && scope(r.scope), steps: r.steps ?? undefined })),
     tokens: (raw.tokens ?? []).map((t) => ({ id: t.id, name: t.name, write: t.write, scope: scope(t.scope) })),
     proposals: (raw.proposals ?? []).map((p) => ({ ...p, scope: scope(p.scope), changes: p.changes ?? [] })),
   }
