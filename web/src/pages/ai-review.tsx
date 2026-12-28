@@ -108,6 +108,7 @@ function Group({ change: c, data, confirming }: { change: Change; data: Workspac
   return <>
     <span className="ai-scope break">
       <span><strong>{c.domain || c.category}</strong> {c.match && <span className="tag warn">含未来匹配主机</span>}</span>
+      {c.name && <span>规则名：{c.name} <span className="hint">随规则保留</span></span>}
       {c.match && <span>{matches[c.match]} {c.pattern && <code>{c.pattern}</code>}</span>}
       <span>{c.match && c.action === 'remove' ? '移除动态规则' : actions[c.action] || c.action} {c.line && <strong>{lineName(data, c.line)}</strong>}</span>
     </span>
@@ -301,7 +302,7 @@ function DeviceImpact({ data, impact, dynamic }: {
   </section>
 }
 
-function Observation({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
+export function Observation({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
   const [effect, setEffect] = useState<Effect>()
   const [check, busy] = useAction(async () => setEffect(await aiPost<Effect>('effect', { id: p.id })))
   return (

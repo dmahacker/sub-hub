@@ -243,7 +243,7 @@ function LayerSettings({ data }: { data: Workspace }) {
       <header><h2>AI 专用层</h2><p className="hint">这是规则生效的范围，与读取流量的授权分开。创建后仍需人工发布草稿。</p></header>
       {data.layer || staged ? <>
         <p>{data.layer ? '已发布' : '草稿待发布'} · 规则只读，可按设备停用。</p>
-        <div className="inline"><Link className="button" to={`/traffic?tab=mine&layer=${AI_LAYER}`}>预览专用层</Link><Link to="/devices">管理设备</Link></div>
+        <div className="inline"><Link className="button" to="/ai?tab=rules">查看已发布规则</Link><Link to="/devices">管理设备</Link></div>
         {data.layer && count > 0 && <>
           <p className="hint">规则失效时可清空全部 AI 例外，人工发布后再重新分析。{data.dirty && '请先处理未发布的草稿。'}</p>
           <div><Button kind="danger" disabled={!canEdit} onClick={() => setResetRevision(draft.data?.revision)}>清空专用层</Button></div>

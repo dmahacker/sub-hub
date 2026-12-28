@@ -12,10 +12,12 @@ import { Access } from './ai-access'
 import { AIAnswer } from './ai-answer'
 import { Readiness } from './ai-readiness'
 import { Proposals } from './ai-review'
+import { PublishedRules } from './ai-rules'
+import { ListChecks } from 'lucide-react'
 import { RetryRun, RunTrace } from './ai-run'
 import './ai.css'
 
-const tabs = [['', '诊断', MessagesSquare], ['proposals', '提案', FileCheck2], ['policy', '策略', Waypoints], ['access', '接入与授权', SlidersHorizontal]] as const
+const tabs = [['', '诊断', MessagesSquare], ['proposals', '提案', FileCheck2], ['rules', '已发布规则', ListChecks], ['policy', '策略', Waypoints], ['access', '接入与授权', SlidersHorizontal]] as const
 const statusText: Record<string, string> = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
 const kindText: Record<string, string> = { analysis: '分流分析', policy: '推断策略', chat: '对话' }
 
@@ -45,6 +47,7 @@ export function AIPage() {
         {tab === 'access' && !query.error && <Access data={data} />}
         {tab === 'policy' && <PolicyEditor key={data.policy.version} data={data} />}
         {tab === 'proposals' && !query.error && <Proposals data={data} id={params.get('proposal')} />}
+        {tab === 'rules' && !query.error && <PublishedRules data={data} />}
         {!tab && <Diagnosis data={data} stale={!!query.error} runId={params.get('run')} fetching={query.isFetching} load={async () => (await query.refetch({ throwOnError: true })).data} />}
       </div>
     </>

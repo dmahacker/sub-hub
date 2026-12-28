@@ -1,5 +1,8 @@
 .tabs.ai-tabs { flex-wrap: wrap; gap: 0 clamp(14px, 3vw, 32px); }
 .ai-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+.ai-rule-filter { display: flex; flex-wrap: wrap; gap: 12px; }
+.ai-rule-filter .input { flex: 1 1 240px; min-width: 0; }
+.ai-rule-filter .select { flex: 0 1 200px; }
 .ai-columns { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(310px, 1fr); align-items: start; gap: 20px; }
 .ai-columns > * { min-width: 0; }
 .ai-panel { padding: clamp(16px, 2vw, 26px); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }

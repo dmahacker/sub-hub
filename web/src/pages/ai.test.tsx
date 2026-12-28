@@ -40,6 +40,34 @@ const render = (page: React.ReactNode, changes?: Partial<Workspace>, entry = '/a
   return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter initialEntries={[entry]}>{page}</MemoryRouter></QueryClientProvider>)
 }
 
+const catalog = workspace({ ...data, dirty: true, layer: true, devices: [{ id: 'phone', name: '手机', ai: true }, { id: 'pc', name: '电脑', ai: false }],
+  lines: [{ id: 'bulk', name: '大流量' }],
+  publishedRules: [
+    { section: 'ai-rule-a', rule: 'DOMAIN-REGEX,^(?:cdn[0-9]+)\\.example\\.org$', domain: 'example.org', match: 'regex', pattern: 'cdn[0-9]+', line: 'direct', previous: 'bulk', version: 2, proposalId: 'p', source: 'MCP' },
+    { section: 'ai-rule-b', rule: 'DOMAIN,files.example.net', domain: 'files.example.net', name: '文档下载', line: 'bulk', version: 3, proposalId: 'gone' },
+  ], proposals: [{ id: 'p', version: 2, title: '视频缓存', reason: '只针对下载节点', risk: '', source: 'mcp:opaque', status: 'published', at: '', base: 1, manual: true, changes: [], policyVersion: 1, scope }],
+})
+
+it('lists published scopes, not proposals or a dirty draft, and keeps details read-only', () => {
+  const html = render(<AIPage />, catalog, '/ai?tab=rules')
+  for (const text of ['已发布规则', '只读', '手机', '视频缓存', '正则', 'example.org', 'cdn[0-9]+', '大流量 → 直连', '文档下载', 'files.example.net', '只针对下载节点', '/ai?proposal=p', '查看效果']) expect(html).toContain(text)
+  expect(html).not.toMatch(/电脑|ai-rule-[ab]\b|mcp:opaque|proposal=gone|删除|编辑|批准|复制为人工覆盖/)
+  const stale = render(<AIPage />, { ...catalog, proposals: [] }, '/ai?tab=rules&rule=ai-rule-a')
+  expect(stale).toContain('example.org')
+  expect(stale).not.toMatch(/视频缓存|查看效果|files.example.net|proposal=p/)
+  expect(render(<AIPage />, {}, '/ai?tab=rules')).toContain('还没有已发布的 AI 规则')
+})
+
+it('filters published rules by line and case-insensitive domain, pattern or proposal', () => {
+  for (const q of ['EXAMPLE.ORG', 'cdn[0-9]', '视频']) {
+    const html = render(<AIPage />, catalog, `/ai?tab=rules&q=${encodeURIComponent(q)}`)
+    expect(html).toContain('example.org')
+    expect(html).not.toContain('文档下载')
+  }
+  expect(render(<AIPage />, catalog, '/ai?tab=rules&line=bulk')).not.toContain('example.org')
+  expect(render(<AIPage />, catalog, '/ai?tab=rules&rule=removed')).toContain('当前版本没有这条规则')
+})
+
 const answerPage = (answer: string) => render(<AIPage />, {
   runs: [{ ...failed, status: 'completed', error: '', prompt: '**原始问题**', answer }],
 })
