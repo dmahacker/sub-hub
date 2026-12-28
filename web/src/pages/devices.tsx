@@ -2,6 +2,7 @@ import { Copy, Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { api, changeDraft, refresh, useAction, useDeviceLink, useDraft, useStatus } from '../lib/data'
 import { ago, copyText, fullTime, hasTime, newId } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { toast } from '../lib/toast'
 import type { Config, Device, DeviceStatus } from '../lib/types'
 import { Button, Checkbox, Empty, FormDialog, IconButton, Loading, More, PageHeader, TextField } from '../ui'
@@ -12,7 +13,7 @@ export function DevicesPage() {
   const [editing, setEditing] = useState<Device | null>(null)
   if (!draft.data) return <Loading error={draft.error} />
   const c = draft.data.config
-  const create = () => setEditing({ id: newId(), name: '', layers: c.layers.map((l) => l.id), format: 'mihomo' })
+  const create = () => setEditing({ id: newId(), name: '', layers: c.layers.filter((l) => l.id !== AI_LAYER).map((l) => l.id), format: 'mihomo' })
   const add = <Button kind="primary" onClick={create}><Plus size={16} aria-hidden />添加设备</Button>
   return (
     <>
@@ -100,14 +101,14 @@ function DeviceDialog({ device, c, exists, onClose }: { device: Device; c: Confi
     <FormDialog title={exists ? `编辑 ${device.name}` : '添加设备'} submit={exists ? '保存' : '添加'} disabled={!d.name.trim()} onClose={onClose} onSubmit={save}
       extra={exists && <><Button kind="danger" onClick={() => void remove()}>删除</Button><Button onClick={() => setResetting(true)}>重置链接</Button></>}>
       <TextField label="名称" value={d.name} required autoFocus onChange={(name) => setD({ ...d, name })} placeholder="路由器" />
-      {c.layers.length > 1 && (
+      {(c.layers.length > 1 || c.layers.some((l) => l.id === AI_LAYER)) && (
         <More open={c.layers.some((l) => !layers.includes(l.id))}>
           <div className="field">
             <span className="label">这台设备使用哪些规则</span>
             {c.layers.map((l) => (
               <Checkbox key={l.id} checked={layers.includes(l.id)} onChange={(on) => setD({ ...d, layers: on ? [...layers, l.id] : layers.filter((x) => x !== l.id) })}>{l.name}</Checkbox>
             ))}
-            <p className="hint">默认全部使用。想让某台设备的分流和别的不同，可以在“流量 › 我的规则”里再加一层，只给它勾选。</p>
+            <p className="hint">{c.layers.some((l) => l.id === AI_LAYER) ? '新设备默认不使用 AI 专用层。' : '默认全部使用。'}想让某台设备的分流和别的不同，可以在“流量 › 我的规则”里再加一层，只给它勾选。</p>
           </div>
         </More>
       )}

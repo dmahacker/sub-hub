@@ -1,4 +1,4 @@
-import { ChartNoAxesCombined, CloudDownload, ListTree, LogOut, Map, MonitorSmartphone, Settings2, Waypoints } from 'lucide-react'
+import { Bot, ChartNoAxesCombined, CloudDownload, ListTree, LogOut, Map, MonitorSmartphone, Settings2, Waypoints } from 'lucide-react'
 import { useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, usePublished, useStatus, useSummary, useView } from './lib/data'
@@ -6,6 +6,7 @@ import { ago, plain, sectionName } from './lib/format'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
 import { AdvancedPage } from './pages/advanced'
+import { AIPage } from './pages/ai'
 import { CollectorsPage } from './pages/collectors'
 import { DevicesPage } from './pages/devices'
 import { LinesPage } from './pages/lines'
@@ -92,6 +93,7 @@ const pages = [
   { path: '/traffic', label: '流量', icon: ListTree },
   { path: '/devices', label: '设备', icon: MonitorSmartphone },
   { path: '/stats', label: '统计', icon: ChartNoAxesCombined },
+  { path: '/ai', label: 'AI', icon: Bot },
   { path: '/settings', label: '设置', icon: Settings2 },
 ]
 
@@ -130,6 +132,7 @@ function Frame({ me }: { me: Me }) {
           <Route path="/settings/advanced" element={<AdvancedPage />} />
           <Route path="/settings/collectors" element={<CollectorsPage />} />
           <Route path="/stats" element={<StatsPage />} />
+          <Route path="/ai" element={<AIPage />} />
           <Route path="/devices" element={<DevicesPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
