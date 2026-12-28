@@ -81,7 +81,7 @@ func (s *server) previewAI(ctx context.Context, p assistant.Proposal, in approva
 	if err != nil {
 		return view, err
 	}
-	candidate, result, err := routing.Preview(cfg, p.Scope.Devices, group, s.Service.AIResolve)
+	candidate, result, err := routing.AdminPreview(cfg, p.Scope.Devices, group, s.Service.AIResolve)
 	if err != nil || p.Manual != result.Manual {
 		return view, staleAI
 	}
@@ -150,7 +150,7 @@ func (s *server) review(ctx context.Context, action string, in approvalRequest) 
 			}
 			return consume(tx, v)
 		}
-		meta := store.PublishMeta{Title: p.Title, Source: p.Source, ProposalID: p.ID}
+		meta := store.PublishMeta{Title: "AI 分流提案发布", Source: p.Source, ProposalID: p.ID}
 		version, err = s.Service.PublishCandidate(ctx, preview.cfg, preview.base, preview.revision, meta, guard)
 	}
 	if err != nil {
