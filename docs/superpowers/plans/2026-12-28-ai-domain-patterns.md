@@ -25,7 +25,7 @@
 - 旧前端、撤销授权、重复审批、迟到的预览响应不能发布错误提案（4、6）。
 - 只读令牌、整实例统计、其他来源的授权以及草稿启用不能误报已能提交；不能覆盖其他人的编辑（5）。
 
-## 1. 统一动态匹配语法
+## Task 1: 统一动态匹配语法
 
 **文件：** 新增 `internal/routing/pattern.go`、`internal/routing/pattern_test.go`，修改 `internal/routing/preview.go` 的 Change、`go.mod` 中已有 x/net 的直接依赖标记。
 
@@ -35,7 +35,7 @@
 - [ ] 重跑上述命令及 `go test ./internal/rules ./internal/render`，均通过。
 - [ ] 提交 `feat: define bounded parent-scoped domain matchers`。
 
-## 2. 规则编译、冲突与刷新
+## Task 2: 规则编译、冲突与刷新
 
 **文件：** 修改 `internal/routing/{preview,compile,inspect,admin,view}.go`，新增 `internal/routing/{dynamic,dynamic_test}.go`，扩展 `internal/service/{ai,history}_test.go`。保持 `internal/service/generate.go` 中 CheckExceptions 的最终复核入口。
 
@@ -46,7 +46,15 @@
 - [ ] `routing.Result.Conflicts []Conflict` 用 `kind,device,rule,line,detail` 字符串承载优先级信息，从现有警告生成处输出，管理员原文与 MCP 脱敏分开，禁止解析自然语言来判断风险。
 - [ ] `go test ./internal/routing ./internal/service ./internal/render` 全绿后提交 `feat: validate dynamic AI exceptions through subscription refresh`。
 
-## 3. 模拟与效果证据
+## Task 3a: 授权采样
+
+**文件：** `internal/stats/ai.go` 和 `internal/stats/ai_test.go`。
+
+- [ ] 先写 TestAISamplesUnderDomain 验证授权隔离、相似后缀、根和深层子域、未知域、截断、恶意参数和原有精确接口不变。运行 `go test ./internal/stats -run UnderDomain` 验证红灯。
+- [ ] 提取共用采样查询，实现 `(*DB).AISamplesUnderDomain(ctx context.Context,scope AIScope,from,to time.Time,domain string) (AISampleResult,error)`，参数化精确父域或点边界子域及未知域，沿用 aiRead 授权、时间和上限。不要执行用户正则。
+- [ ] `go test ./internal/stats` 通过后提交 `feat: sample authorized traffic under a domain boundary`。
+
+## Task 3: 模拟与效果证据（复用 3a 的采样接口）
 
 **文件：** 修改 `internal/stats/ai.go`、`internal/evidence/{samples,preview,effect,targets}.go`，扩展 `internal/stats/ai_test.go`、`internal/evidence/{preview,effect}_test.go`。
 
@@ -56,7 +64,7 @@
 - [ ] 增加 `EffectForPattern(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, version int64, pattern routing.Pattern) (any,error)`，与 Effect 共用窗口和验证代码，目标为受影响设备在两窗内模式命中主机的并集，保留交付及来源验证，不改变旧精确路径。运行 `go test ./internal/stats ./internal/evidence` 通过。
 - [ ] 提交 `feat: sample scoped dynamic routes and compare observed effects`。
 
-## 4. 共用工具与审批
+## Task 4: 共用工具与审批
 
 **文件：** 修改 `internal/httpapi/{ai,ai_tools,ai_review}.go`、`internal/aitrace/trace.go`，新增 `internal/httpapi/ai_dynamic_test.go`，扩展 `internal/httpapi/ai_mcp_errors_test.go`；更新 `README.md` 的 MCP 契约。
 
@@ -66,7 +74,7 @@
 - [ ] `go test ./internal/httpapi ./internal/assistant ./internal/aitrace ./internal/airuntime` 通过，核对工具错误脱敏和旧提案。
 - [ ] 提交 `feat: expose scoped patterns to AI tools with explicit review`。
 
-## 5. 工作台来源、设备、策略
+## Task 5: 工作台来源、设备、策略
 
 **文件：** 修改 `internal/httpapi/{ai,ai_test}.go`，`web/src/lib/{ai,ai.test,ai-api}.ts`，`web/src/pages/{ai,ai-access,ai.test}.tsx` 和 `web/src/pages/ai.css`，新增 `web/src/pages/ai-readiness.tsx`、`web/src/lib/ai-readiness.ts`。
 
@@ -76,7 +84,7 @@
 - [ ] 抽取可在页签和原地面板复用的接入与策略表单，按开关收起关联控件；缺项优先并聚焦，载入草案对比未保存内容，保留密钥防泄露、撤销、清空和发布确认。窄屏折为卡片，状态不用颜色单独表达。
 - [ ] 重跑上述命令和 `pnpm --dir web typecheck`，再提交 `feat: make AI access and device readiness actionable in place`。
 
-## 6. 按影响审核和回归
+## Task 6: 按影响审核和回归
 
 **文件：** 修改 `web/src/lib/{ai,ai.test}.ts`、`web/src/pages/{ai-review,ai-review.test,ai}.tsx`、`web/src/pages/ai.css`；新增 `web/src/lib/ai-review.ts` 处理分组和请求代次。
 
