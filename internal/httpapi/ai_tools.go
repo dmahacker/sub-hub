@@ -148,6 +148,13 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 	if err != nil || base == 0 || len(a.Scope.Devices) == 0 {
 		return nil, errTool
 	}
+	// A token may outlive its devices. Check the published inventory before
+	// revealing any policy, line or layer diagnostics.
+	if !slices.ContainsFunc(cfg.Devices, func(d model.Device) bool {
+		return slices.Contains(a.Scope.Devices, d.ID)
+	}) {
+		return nil, aitrace.New("permission")
+	}
 	policy, err := s.ai.Policy()
 	if err != nil {
 		return nil, err

@@ -99,6 +99,28 @@ func TestAITraceScopeFailClosed(t *testing.T) {
 	}
 }
 
+func TestAITraceRoutingFailuresRemainTerminal(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{
+		{"disabled", `{"changes":[{"action":"set","domain":"test.example","line":"direct"}]}`},
+		{"manual batch", `{"changes":[{"action":"manual_add"},{"action":"manual_add"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			e.signIn()
+			e.publish()
+			var calls atomic.Int32
+			traceRun(t, e, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				traceCalls(w, "simulate_changes", tc.args)
+			}, aiMap{"devices": []string{"d1"}, "days": 7})
+			run := traceState(t, e, func(r aiMap) bool { return r["status"] == "failed" })
+			if calls.Load() != 1 || run["steps"].([]any)[1].(aiMap)["status"] != "failed" {
+				t.Errorf("unexpected model continuation after routing failure: %d calls", calls.Load())
+			}
+		})
+	}
+}
+
 func TestAITraceUnconfirmedPolicy(t *testing.T) {
 	e := aiSetup(t)
 	var calls atomic.Int32

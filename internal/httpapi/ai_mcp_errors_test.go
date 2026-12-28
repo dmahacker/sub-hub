@@ -74,3 +74,32 @@ func TestAIMCPChangeDiagnostics(t *testing.T) {
 		t.Fatal("rejected call created a proposal")
 	}
 }
+
+func TestAIMCPStaleGrantHidesChangeDiagnostics(t *testing.T) {
+	e := setup(t)
+	e.signIn()
+	e.publish()
+	call := aiMCP(e, aiMap{"devices": []string{"d1"}})
+	cfg, _, err := e.st.Published()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Devices[0].ID = "replacement"
+	if _, err := e.st.Publish(cfg, e.now); err != nil {
+		t.Fatal(err)
+	}
+	change := aiMap{"action": "set", "domain": "test.example", "line": "l1"}
+	for _, tool := range []string{"simulate_changes", "propose_changes"} {
+		args := aiMap{"changes": []aiMap{change}}
+		if tool == "propose_changes" {
+			args["title"], args["reason"], args["risk"] = "t", "r", "k"
+		}
+		for _, line := range []string{"l1", "absent"} {
+			change["line"] = line
+			got := call(tool, args)
+			if !strings.Contains(got, `"isError":true`) || !strings.Contains(got, "未授权") {
+				t.Errorf("%s leaked routing state to stale grant: %s", tool, got)
+			}
+		}
+	}
+}
