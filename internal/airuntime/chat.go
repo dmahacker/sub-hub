@@ -178,6 +178,30 @@ func (msg message) validAssistant(cfg Config, finish string) bool {
 	return strings.TrimSpace(msg.Content) != "" && (finish == "" || finish == "stop")
 }
 
+// Function arguments are JSON embedded in a string. Escapes can hide a
+// credential in either an object name or a string value at any depth.
+func (cfg Config) safeArguments(args string) bool {
+	if cfg.APIKey == "" {
+		return true
+	}
+	if cfg.echoesKey(args) {
+		return false
+	}
+	if !strings.Contains(args, `\`) {
+		return true
+	}
+	dec := jsontext.NewDecoder(strings.NewReader(args))
+	for {
+		token, err := dec.ReadToken()
+		if err != nil {
+			return err == io.EOF
+		}
+		if token.Kind() == '"' && cfg.echoesKey(token.String()) {
+			return false
+		}
+	}
+}
+
 // Reject the whole batch before dispatching even its first call.
 func validateCalls(calls []toolCall, cfg Config, tools []Tool, seen map[string]bool) error {
 	if len(seen)+len(calls) > maxCalls {
@@ -185,7 +209,7 @@ func validateCalls(calls []toolCall, cfg Config, tools []Tool, seen map[string]b
 	}
 	for _, c := range calls {
 		if c.Type != "function" || strings.TrimSpace(c.ID) == "" || seen[c.ID] ||
-			cfg.echoesKey(c.Function.Arguments) || !validCallArgs(tools, c.Function.Name, jsontext.Value(c.Function.Arguments)) {
+			!validCallArgs(tools, c.Function.Name, jsontext.Value(c.Function.Arguments)) || !cfg.safeArguments(c.Function.Arguments) {
 			return errInvalidCall
 		}
 		seen[c.ID] = true

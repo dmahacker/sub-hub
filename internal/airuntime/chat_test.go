@@ -103,14 +103,18 @@ const validCall = `{"id":"one","type":"function","function":{"name":"lookup","ar
 
 func TestChatRejectsInvalidCallsBeforeDispatch(t *testing.T) {
 	for name, calls := range map[string]string{
-		"unknown in batch": validCall + `,{"id":"two","type":"function","function":{"name":"publish","arguments":"{}"}}`,
-		"duplicate id":     validCall + "," + validCall,
-		"missing id":       strings.Replace(validCall, "one", "", 1),
-		"wrong type":       strings.Replace(validCall, "function", "other", 1),
-		"malformed":        strings.Replace(validCall, "{}", "{", 1),
-		"duplicate field":  strings.Replace(validCall, "{}", `{\"x\":1,\"x\":2}`, 1),
-		"array":            strings.Replace(validCall, "{}", "[]", 1),
-		"null":             strings.Replace(validCall, "{}", "null", 1),
+		"unknown in batch":     validCall + `,{"id":"two","type":"function","function":{"name":"publish","arguments":"{}"}}`,
+		"duplicate id":         validCall + "," + validCall,
+		"missing id":           strings.Replace(validCall, "one", "", 1),
+		"wrong type":           strings.Replace(validCall, "function", "other", 1),
+		"malformed":            strings.Replace(validCall, "{}", "{", 1),
+		"duplicate field":      strings.Replace(validCall, "{}", `{\"x\":1,\"x\":2}`, 1),
+		"raw key":              strings.Replace(validCall, "{}", `{\"reason\":\"fake-secret\"}`, 1),
+		"escaped key in value": strings.Replace(validCall, "{}", `{\"reason\":\"fake\\u002dsecret\"}`, 1),
+		"escaped key in name":  strings.Replace(validCall, "{}", `{\"items\":[{\"prefix-fake\\u002dsecret\":true}]}`, 1),
+		"escaped key in batch": validCall + `,{"id":"two","type":"function","function":{"name":"lookup","arguments":"{\"items\":[\"Bearer fake\\u002dsecret\"]}"}}`,
+		"array":                strings.Replace(validCall, "{}", "[]", 1),
+		"null":                 strings.Replace(validCall, "{}", "null", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := fakeModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +128,13 @@ func TestChatRejectsInvalidCallsBeforeDispatch(t *testing.T) {
 				t.Fatal(answer, err)
 			}
 		})
+	}
+}
+
+func TestChatAllowsUnrelatedEscapes(t *testing.T) {
+	cfg := Config{APIKey: "fake-secret"}
+	if !cfg.safeArguments(`{"items":[{"name":"fake\u002dpublic"}]}`) {
+		t.Fatal("rejected an unrelated escaped string")
 	}
 }
 
