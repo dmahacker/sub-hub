@@ -76,7 +76,7 @@ describe('AI access settings', () => {
 describe('AI layer in the ordinary editor', () => {
   const layer: Layer = { id: AI_LAYER, name: '规则', overlay: {
     categories: [{ op: 'add', name: 'group', target: { kind: 'line', line: 'l' } }],
-    sections: [{ op: 'add', id: 'own:ai', category: 'group', rules: ['DOMAIN,a.example'] }],
+    sections: [{ op: 'add', id: 'own:ai', before: 'broad', category: 'group', rules: ['DOMAIN,a.example'] }],
   } }
   const config = { layers: [layer], devices: [{ id: 'on', layers: [AI_LAYER] }, { id: 'off', layers: null }], lines: [{ id: 'l' }] } as Config
   it('locks by stable ID, including stale cleanups and indirect line replacement', () => {
@@ -89,10 +89,17 @@ describe('AI layer in the ordinary editor', () => {
   })
   it('takes over an exact rule as a separately editable human override only for opted-in devices', () => {
     const copied = copyAIRule(config, 'own:ai', 'DOMAIN,a.example', '下载', { kind: 'direct' })
-    const manual = copied.layers[1]
-    expect(copied.layers[0]).toBe(layer)
+    const [manual, ai] = copied.layers
+    expect(ai).toBe(layer)
     expect(editableLayer(manual)).toBe(true)
-    expect(manual.overlay.sections?.[0]).toMatchObject({ before: 'own:ai', rules: ['DOMAIN,a.example'], category: '下载' })
-    expect(copied.devices.map((d) => d.layers)).toEqual([[AI_LAYER, manual.id], null])
+    expect(manual.overlay.sections?.[0]).toMatchObject({ before: 'broad', rules: ['DOMAIN,a.example'], category: '下载' })
+    expect(copied.devices.map((d) => d.layers)).toEqual([[manual.id, AI_LAYER], null])
+  })
+  it('does not create an AI dependency when the original rule precedes FINAL', () => {
+    const overlay = { ...layer.overlay, sections: layer.overlay.sections?.map((s) => ({ ...s, before: undefined })) }
+    const copied = copyAIRule({ ...config, layers: [{ ...layer, overlay }] }, 'own:ai', 'DOMAIN,a.example', '下载', { kind: 'direct' })
+    const manual = copied.layers.find(editableLayer)!
+    expect(manual.overlay.sections?.[0].before).toBeUndefined()
+    expect(manual.overlay.sections?.[0].after).toBeUndefined()
   })
 })

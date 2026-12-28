@@ -1,6 +1,6 @@
 // Pure edits of the draft. Every function changes one layer and returns a new
 // configuration, so undoing means putting the previous one back.
-import type { Config, Overlay, Problem, RuleOp, SectionOp, Target } from './types'
+import type { Config, Layer, Overlay, Problem, RuleOp, SectionOp, Target } from './types'
 
 // This module is also executed directly by Node in internal/rules/page_test.go.
 export const AI_LAYER = 'subhub-ai-v1'
@@ -11,6 +11,27 @@ export interface Place { before?: string; after?: string }
 const categories = (o: Overlay) => o.categories ?? []
 const sections = (o: Overlay) => o.sections ?? []
 const rules = (o: Overlay) => o.rules ?? []
+
+export function copyAIRule(c: Config, id: string, section: string, rule: string, name: string, target: Target): Config {
+  const at = c.layers.findIndex((l) => l.id === AI_LAYER)
+  const source = c.layers[at]?.overlay.sections?.find((s) => s.op === 'add' && s.id === section && s.rules?.includes(rule))
+  if (!source) return c
+  // The resolver inserts each addition just before its anchor (or FINAL).
+  // Apply the copy first at the same position so it never refers to the AI section.
+  const layer: Layer = {
+    id, name: `人工覆盖 · ${name}`, overlay: {
+      categories: [{ op: 'add', name, target }],
+      sections: [{ op: 'add', id: `own:${id}`, before: source.before, category: name, rules: [rule] }],
+    },
+  }
+  return {
+    ...c, layers: c.layers.toSpliced(at, 0, layer),
+    devices: c.devices.map((d) => {
+      const index = d.layers?.indexOf(AI_LAYER) ?? -1
+      return d.layers && index >= 0 ? { ...d, layers: d.layers.toSpliced(index, 0, id) } : d
+    }),
+  }
+}
 
 function edit(c: Config, layer: string, change: (o: Overlay) => Overlay): Config {
   if (layer === AI_LAYER) return c

@@ -152,7 +152,7 @@ function Audit({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
       {review && !fresh && <Notice kind="warn">配置、策略或授权有变化，原预览已失效。请重新预览。</Notice>}
       {error && <Notice kind="error">{error}</Notice>}
       {fresh && <>
-        <PreviewDetails data={data} preview={fresh.preview} manual={manual} />
+        <PreviewDetails data={data} preview={fresh.preview} instances={p.scope.instances} manual={manual} />
         {!ready && !dirty && <Notice kind="warn">无法核验草稿、设备或规则差异，请刷新后重新预览。</Notice>}
         <div><Button kind={manual ? 'danger' : 'primary'} disabled={!ready} onClick={() => setConfirm(true)}>{manual ? '单独审批手写规则' : '发布所选变更'}</Button></div>
         {ready && confirm && <Confirm manual={manual} data={data} review={fresh} busy={publishing} publish={publish} close={() => setConfirm(false)} />}
@@ -187,20 +187,27 @@ function RuleDiff({ data, preview }: { data: Workspace; preview: Preview }) {
   )
 }
 
-export function PreviewDetails({ data, preview: result, manual }: { data: Workspace; preview: Preview; manual: boolean }) {
+export function PreviewDetails({ data, preview: result, instances, manual }: { data: Workspace; preview: Preview; instances: string[]; manual: boolean }) {
+  const hasSamples = result.unknownBytes > 0 || result.routes?.some((r) => r.bytes > 0)
   return (
     <div className="stack ai-divider">
       <h2>{manual ? '手写规则与优先级 · 实际差异' : '实际规则差异'}</h2>
       <RuleDiff data={data} preview={result} />
       {result.warnings?.map((warning, i) => <Notice kind="warn" key={i}>{warning}</Notice>)}
-      <div><h2>模拟去向</h2><p className="hint">{result.coverage || '没有覆盖率信息'} · 无法判断 {bytes(result.unknownBytes)}{result.truncated && ' · 样本已截断'}</p></div>
+      <div><h2>模拟去向</h2><p className="hint">
+        {result.coverage || '没有覆盖率信息'}
+        {instances.length === 1 && hasSamples && ` · 无法判断 ${bytes(result.unknownBytes)}`}
+        {result.truncated && ' · 样本已截断'}
+      </p></div>
       {result.routes?.length ? <div className="ai-table"><table>
         <thead><tr><th>实例 / 设备</th><th>域名</th><th>原去向</th><th>预计去向</th><th>样本流量 / 预计影响</th></tr></thead>
         <tbody>{result.routes.map((r, i) => (
           <tr key={`${r.instance}:${r.device}:${r.domain}:${i}`}>
             <td>{r.instance && <span className="hint">{nameOf(data.instances, r.instance)} / </span>}{nameOf(data.devices, r.device)}</td>
             <td>{r.domain || '缺少域名'}</td><td>{lineName(data, r.before)}</td><td>{lineName(data, r.after)}</td>
-            <td>{bytes(r.bytes)} <span className={r.uncertain ? 'tag warn' : 'tag'}>{r.uncertain ? '不确定' : r.before === r.after ? '不变' : '预计改道'}</span></td>
+            <td>{r.bytes > 0 && bytes(r.bytes)} <span className={r.uncertain ? 'tag warn' : 'tag'}>
+              {r.uncertain ? '不确定' : r.before === r.after ? '不变' : r.bytes > 0 ? '预计改道' : '仅静态模拟'}
+            </span></td>
           </tr>
         ))}</tbody>
       </table></div> : <p className="muted">没有可展示的路径样本，请核对静态规则差异。</p>}

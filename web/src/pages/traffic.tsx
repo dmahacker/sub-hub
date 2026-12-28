@@ -89,7 +89,8 @@ export function Problems({ v }: { v: View }) {
   })
   const blocking = v.problems.filter((p) => p.blocking)
   const stale = v.problems.filter((p) => !p.blocking && p.change && p.layer !== AI_LAYER)
-  if (!blocking.length && !stale.length) return null
+  const aiWarnings = v.problems.filter((p) => !p.blocking && p.layer === AI_LAYER)
+  if (!blocking.length && !stale.length && !aiWarnings.length) return null
   const missing = feeds.data?.filter((f) => !f.cached) ?? []
   return (
     <div className="notices">
@@ -98,6 +99,12 @@ export function Problems({ v }: { v: View }) {
           <strong>处理好下面的问题，设备才能收到更新</strong>
           <ul>{blocking.map((p, i) => <li key={i}>{v.categories.some((x) => x.name === p.object) ? `${plain(p.object)}：` : ''}{p.message}</li>)}</ul>
           {missing[0]?.lastError && <p className="small">{missing[0].lastError}</p>}
+        </Notice>
+      )}
+      {aiWarnings.length > 0 && (
+        <Notice kind="warn">
+          <strong>AI 专用层（只读）</strong> · 请核对<Link to={`/traffic?tab=mine&layer=${AI_LAYER}`}>受影响的规则</Link>，在 AI 工作台重新分析。
+          <ul>{aiWarnings.map((p, i) => <li key={i}>{plain(sectionName(p.object))}：{p.message}</li>)}</ul>
         </Notice>
       )}
       {stale.length > 0 && (
