@@ -177,3 +177,76 @@ func TestPreviewRejectsMixedLocalRulesHiddenByFeed(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewRejectsRetargetAcrossMaskedLayers(t *testing.T) {
+	change := Change{Action: "manual_target", Layer: ref("layer", "mine"), Category: ref("category", "local"), Line: "bulk"}
+	for _, source := range []string{"another owner", "added section", "added rule", "unverifiable feed"} {
+		t.Run(source, func(t *testing.T) {
+			cfg := manual()
+			const broad = "DOMAIN-SUFFIX,example.org"
+			other := model.Layer{ID: "other"}
+			mask := model.Layer{ID: "mask"}
+			switch source {
+			case "another owner":
+				other.Overlay.Categories = []model.CategoryOp{{Op: "add", Name: "local", Target: &model.Target{Kind: "line", Line: "fast"}}}
+				cfg.Layers[0].Overlay.Categories[0].Op = "set"
+				mask.Feed = &model.Feed{URL: "https://SECRET.test"}
+				fallthrough
+			case "added section":
+				other.Overlay.Sections = []model.SectionOp{{Op: "add", ID: "broad", Category: "local", Rules: []string{broad}}}
+				mask.Overlay.Sections = []model.SectionOp{{Op: "disable", ID: "broad"}}
+			case "added rule":
+				other.Overlay.Rules = []model.RuleOp{{Op: "add", Section: "own:two", Rule: broad}}
+				mask.Overlay.Rules = []model.RuleOp{{Op: "remove", Section: "own:two", Rule: broad}}
+			case "unverifiable feed":
+				mask.Feed = &model.Feed{URL: "https://SECRET.test"}
+			}
+			if source == "another owner" {
+				cfg.Layers = slices.Insert(cfg.Layers, 0, other)
+			} else {
+				cfg.Layers = append(cfg.Layers, other)
+				// Layers not selected by a device must not affect its checks.
+				preview(t, cfg, base(), change)
+			}
+			cfg.Layers = append(cfg.Layers, mask)
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "other", "mask")
+			s, err := load(cfg, cfg.Devices[0], base())
+			if err != nil || len(s.Sections) != 2 || len(s.Sections[1].Rules) != 1 {
+				t.Fatalf("expected only local exact domains after masking: %+v %v", s, err)
+			}
+			deny(t, cfg, base(), change)
+		})
+	}
+}
+
+func TestPreviewChecksCategoryOwnershipEvenWithOnlyLocalSectionsVisible(t *testing.T) {
+	cfg := manual()
+	change := Change{Action: "manual_target", Layer: ref("layer", "mine"), Category: ref("category", "local"), Line: "bulk"}
+	// A lower feed with no contribution to this category is allowed.
+	feed := model.Layer{ID: "lower", Feed: &model.Feed{URL: "https://SECRET.test"}}
+	cfg.Layers = slices.Insert(cfg.Layers, 0, feed)
+	cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, feed.ID)
+	preview(t, cfg, base(), change)
+	// The resolver merges an "add" into an existing category. Even if all
+	// visible sections are local, the lower feed still owns the category.
+	cfg.Layers[0].Overlay.Categories = []model.CategoryOp{{Op: "add", Name: "local", Target: &model.Target{Kind: "direct"}}}
+	deny(t, cfg, base(), change)
+}
+
+func TestPreviewMoveRejectsMaskedCrossLayerAdditions(t *testing.T) {
+	move := Change{Action: "manual_move", Layer: ref("layer", "mine"), Section: ref("section", "own:two"), Before: ref("section", "own:one")}
+	for _, source := range []string{"local", "feed"} {
+		t.Run(source, func(t *testing.T) {
+			cfg := manual()
+			const broad = "DOMAIN-SUFFIX,example.org"
+			other := model.Layer{ID: "other", Overlay: model.Overlay{Rules: []model.RuleOp{{Op: "add", Section: "own:two", Rule: broad}}}}
+			if source == "feed" {
+				other.Feed = &model.Feed{URL: "https://SECRET.test"}
+			}
+			mask := model.Layer{ID: "mask", Overlay: model.Overlay{Rules: []model.RuleOp{{Op: "remove", Section: "own:two", Rule: broad}}}}
+			cfg.Layers = append(cfg.Layers, other, mask)
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "other", "mask")
+			deny(t, cfg, base(), move)
+		})
+	}
+}

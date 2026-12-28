@@ -114,10 +114,56 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 	return nil
 }
 
+// Later layers may add rules that disappear from the final snapshot after
+// another removal or disable. Resolve cannot expose a feed's raw operations.
+func (e edit) checkOtherLayers(cfg model.Config, enabled []string, before snapshot) error {
+	if e.Action != "manual_target" && e.Action != "manual_move" {
+		return nil
+	}
+	var changedBy []string
+	if e.Action == "manual_move" {
+		i := before.index(e.section)
+		if i < 0 {
+			return errUnsafe
+		}
+		changedBy = before.Sections[i].ChangedBy
+	}
+	above := false
+	for _, layer := range cfg.Layers {
+		if !slices.Contains(enabled, layer.ID) {
+			continue
+		}
+		if layer.ID == e.layer {
+			above = true
+			continue
+		}
+		if layer.Feed != nil {
+			if above && (e.Action == "manual_target" || slices.Contains(changedBy, layer.ID)) {
+				return errUnsafe
+			}
+			continue
+		}
+		for _, sec := range layer.Overlay.Sections {
+			if e.Action == "manual_target" && sec.Op == model.OpAdd && sec.Category == e.category {
+				return errUnsafe
+			}
+		}
+		for _, op := range layer.Overlay.Rules {
+			if op.Op == model.OpAdd && e.localSections[op.Section] {
+				return errUnsafe
+			}
+		}
+	}
+	return nil
+}
+
 func (e edit) inspect(cfg model.Config, device string, before, after snapshot, out *previewResult) error {
 	domains, err := e.domains(before, after)
 	if err != nil {
 		return err
+	}
+	if out.admin {
+		out.Diff = append(out.Diff, e.adminDiff(cfg, device, domains, before, after)...)
 	}
 	for _, domain := range domains {
 		b, a := before.match(domain), after.match(domain)
@@ -146,9 +192,6 @@ func (e edit) inspect(cfg model.Config, device string, before, after snapshot, o
 			}
 		case "remove", "manual_remove":
 			checked = before
-		}
-		if out.admin {
-			out.Diff = append(out.Diff, e.adminDiff(cfg, device, domain, before, after)...)
 		}
 		if err := e.below(cfg, device, domain, before, checked, out); err != nil {
 			return err
@@ -205,7 +248,7 @@ func (e edit) domains(before, after snapshot) ([]string, error) {
 		return nil, errUnsafe
 	}
 	if e.Action == "manual_target" {
-		if old.TargetFrom != e.layer || now.TargetFrom != e.layer || old.Target == now.Target || now.Target != target(e.Line) {
+		if old.Origin != e.layer || now.Origin != e.layer || old.TargetFrom != e.layer || now.TargetFrom != e.layer || old.Target == now.Target || now.Target != target(e.Line) {
 			return nil, errUnsafe
 		}
 		var sections []rules.Section

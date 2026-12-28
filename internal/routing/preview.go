@@ -234,6 +234,11 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 		edits = append(edits, e)
 		if !admin {
 			result.Diff = append(result.Diff, e.diff...)
+		} else if e.Action == "manual_target" {
+			// Keep the actual overlay edit even when a section is disabled.
+			name := fmt.Sprintf("第 %d 层 · 第 %d 项分类去向 → ", at+1, e.categoryIndex+1)
+			old := cfg.Layers[at].Overlay.Categories[e.categoryIndex].Target
+			result.Diff = append(result.Diff, "- "+name+destination(cfg, *old), "+ "+name+e.Line)
 		}
 	}
 	if rules.CheckOverlay(layer.Overlay) != nil {
@@ -246,6 +251,9 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 		}
 		result.Devices = append(result.Devices, d.ID)
 		for _, e := range edits {
+			if err := e.checkOtherLayers(cfg, d.Layers, before[i]); err != nil {
+				return model.Config{}, Result{}, err
+			}
 			if err := e.inspect(cfg, d.ID, before[i], after, &result); err != nil {
 				return model.Config{}, Result{}, err
 			}
