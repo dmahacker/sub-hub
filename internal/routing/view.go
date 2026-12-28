@@ -43,6 +43,9 @@ type sectionView struct {
 	Source      string   `json:"source"`
 	Count       int      `json:"count"`
 	Rules       []string `json:"rules"`
+	Domain      string   `json:"domain,omitempty"`
+	Match       string   `json:"match,omitempty"`
+	Pattern     string   `json:"pattern,omitempty"`
 }
 
 type deviceView struct {
@@ -93,6 +96,9 @@ func View(cfg model.Config, devices []string, resolve Resolve) (any, error) {
 				TargetLayer: ref("layer", c.TargetFrom), Line: destination(cfg, c.Target), Count: len(sec.Rules), Source: "external"}
 			if sec.Origin == LayerID {
 				v.Source = "ai"
+				if p, ok := s.patterns[sec.ID]; ok {
+					v.Domain, v.Match, v.Pattern = p.Domain, p.Match, p.Pattern
+				}
 			} else if sec.URL == "" && layers(cfg.Layers).manual(sec.Origin) {
 				v.Source = "manual"
 			}
@@ -134,9 +140,13 @@ func Explain(cfg model.Config, device, domain string, resolve Resolve) (any, err
 	if i := s.index(m.section); i >= 0 {
 		sec = s.Sections[i]
 	}
-	return map[string]any{
+	out := map[string]any{
 		"device": device, "domain": domain, "line": destination(cfg, c.Target), "rule": safeRule(m.rule),
 		"section": ref("section", m.section), "category": ref("category", m.category), "layer": ref("layer", sec.Origin),
 		"targetLayer": ref("layer", c.TargetFrom), "manual": layers(cfg.Layers).protected(sec, c, m.rule), "uncertain": m.uncertain,
-	}, nil
+	}
+	if p, ok := s.patterns[m.section]; ok {
+		out["parent"], out["match"], out["pattern"] = p.Domain, p.Match, p.Pattern
+	}
+	return out, nil
 }

@@ -21,6 +21,7 @@ func ref(kind, value string) string {
 
 type edit struct {
 	Change
+	pattern                  Pattern
 	layer, section, category string
 	categoryIndex            int
 	localSections            map[string]bool
@@ -161,12 +162,32 @@ func (e *edit) retarget(op *model.CategoryOp) error {
 // Each exception owns exactly one category and section. No other exception
 // depends on either, so publishing a subset doesn't invalidate the remainder.
 func (e *edit) exception(o *model.Overlay, before []snapshot) error {
-	e.category, e.section = ref("AI", e.Domain), ref("ai-rule", e.Domain)
+	anchor := ""
+	if e.Match != "" {
+		p, err := ParsePattern(e.Change)
+		if err != nil {
+			return err
+		}
+		e.pattern = p
+		for _, s := range before {
+			id, err := dynamicAnchor(s, p)
+			if err != nil {
+				return err
+			}
+			category, section := p.ids(s.Sections[s.index(id)].Origin)
+			if anchor != "" && (anchor != id || category != e.category) {
+				return errAnchor
+			}
+			e.category, e.section, anchor = category, section, id
+		}
+	} else {
+		e.category, e.section = ref("AI", e.Domain), ref("ai-rule", e.Domain)
+	}
 	ci := slices.IndexFunc(o.Categories, func(c model.CategoryOp) bool { return c.Name == e.category })
 	si := slices.IndexFunc(o.Sections, func(s model.SectionOp) bool { return s.ID == e.section })
-	text := "DOMAIN," + e.Domain
+	text := e.rule().String()
 	label := ref("category", e.category)
-	section := "section " + ref("section", e.section) + " " + text + " → " + label
+	section := "section " + ref("section", e.section) + " " + safeRule(e.rule()) + " → " + label
 	if ci >= 0 || si >= 0 {
 		if ci < 0 || si < 0 {
 			return errChange
@@ -186,22 +207,36 @@ func (e *edit) exception(o *model.Overlay, before []snapshot) error {
 	if e.Action != "set" {
 		return errChange
 	}
-	var anchor string
+	position := len(o.Sections)
 	for _, s := range before {
 		if s.categories[e.category].Name != "" || s.index(e.section) >= 0 {
 			return errChange
 		}
+		if e.Match != "" {
+			continue
+		}
 		m := s.match(e.Domain)
 		if m.section != "" {
-			if anchor != "" && anchor != m.section {
+			id := m.section
+			if _, dynamic := s.patterns[id]; dynamic {
+				// Share its non-AI anchor; deleting the dynamic rule must not
+				// invalidate the higher-priority exact exception.
+				i := slices.IndexFunc(o.Sections, func(op model.SectionOp) bool { return op.ID == id })
+				if i < 0 {
+					return errUnsafe
+				}
+				position = min(position, i)
+				id = o.Sections[i].Before
+			}
+			if anchor != "" && anchor != id {
 				return errUnsafe
 			}
-			anchor = m.section
+			anchor = id
 		}
 	}
 	t := target(e.Line)
 	o.Categories = append(o.Categories, model.CategoryOp{Op: model.OpAdd, Name: e.category, Target: &t})
-	o.Sections = append(o.Sections, model.SectionOp{Op: model.OpAdd, Category: e.category, ID: e.section, Rules: []string{text}, Before: anchor})
+	o.Sections = slices.Insert(o.Sections, position, model.SectionOp{Op: model.OpAdd, Category: e.category, ID: e.section, Rules: []string{text}, Before: anchor})
 	if anchor != "" {
 		section += " before " + ref("section", anchor)
 	}

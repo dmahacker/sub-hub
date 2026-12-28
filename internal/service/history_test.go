@@ -200,6 +200,40 @@ func TestHistoryProtectAILayer(t *testing.T) {
 	}
 }
 
+func TestDynamicHistoryAndBackup(t *testing.T) {
+	e := setup(t)
+	version := e.publishDynamic()
+	dir := t.TempDir()
+	e.ok(e.st.Backup(filepath.Join(dir, store.FileName)))
+	st, err := store.Open(dir)
+	e.ok(err)
+	defer st.Close()
+	restored := New(Options{Store: st, Dir: dir, Exe: e.exe})
+	cfg, _, err := restored.Published()
+	e.ok(err)
+	e.ok(restored.CheckAIOutput(t.Context(), cfg, []string{"d1"}))
+	for _, v := range []int64{version - 1, version} {
+		preview, err := restored.HistoryPreview(t.Context(), "rollback", v)
+		e.ok(err)
+		_, err = restored.ConfirmHistory(t.Context(), "rollback", v, preview.Stamp)
+		e.ok(err)
+		out, err := st.Output("d1")
+		e.ok(err)
+		if out.Error != "" || !strings.Contains(string(out.Content), "DOMAIN,download.ai.example,") || strings.Contains(string(out.Content), "DOMAIN-REGEX,") != (v == version) {
+			t.Fatal("wrong restored rules", v, out.Error)
+		}
+	}
+	e.web.set("/ai.list", "DOMAIN,other.example")
+	e.ok(e.RefreshFeed(t.Context(), e.config().Base.URL))
+	preview, err := e.HistoryPreview(t.Context(), "rollback", version-1)
+	e.ok(err)
+	_, err = e.ConfirmHistory(t.Context(), "rollback", version-1, preview.Stamp)
+	e.ok(err)
+	if _, err := e.HistoryPreview(t.Context(), "rollback", version); err == nil {
+		t.Fatal("restored dynamic rule with a stale anchor")
+	}
+}
+
 func TestHistoryManualReview(t *testing.T) {
 	e := setup(t)
 	e.ready()

@@ -103,3 +103,52 @@ func TestResetAILayerRepairsStaleAnchorThroughDraft(t *testing.T) {
 	_, _, err = routing.Preview(draft, []string{"d1"}, []routing.Change{{Action: "set", Domain: "new.example", Line: "l2"}}, e.AIResolve)
 	e.ok(err)
 }
+
+func (e *env) publishDynamic() int64 {
+	e.t.Helper()
+	e.publishAIException()
+	cfg, rev, err := e.Draft()
+	e.ok(err)
+	cfg.Layers[0].Overlay.Categories = []model.CategoryOp{{Op: "set", Name: "AI", Target: &model.Target{Kind: "line", Line: "l1"}}}
+	e.publish(cfg)
+	cfg, rev, err = e.Draft()
+	e.ok(err)
+	change := routing.Change{Action: "set", Match: "regex", Domain: "ai.example", Pattern: `rr[0-9]+`, Line: "direct"}
+	next, _, err := routing.Preview(cfg, []string{"d1"}, []routing.Change{change}, e.AIResolve)
+	e.ok(err)
+	version, err := e.PublishCandidate(e.t.Context(), next, 4, rev, store.PublishMeta{Source: "mcp"}, nil)
+	e.ok(err)
+	return version
+}
+
+func TestDynamicRefresh(t *testing.T) {
+	e := setup(t)
+	e.publishDynamic()
+	good := e.output("d1")
+	if good.Error != "" || !bytes.Contains(good.Content, []byte("DOMAIN-REGEX,")) {
+		t.Fatal(good.Error, string(good.Content))
+	}
+	for _, drift := range []string{"DOMAIN,unrelated.example", "DOMAIN-SUFFIX,ai.example"} {
+		e.now = e.now.Add(time.Minute)
+		e.web.set("/ai.list", drift)
+		ini := "ruleset=AI," + e.web.URL + "/ai.list\n"
+		if drift == "DOMAIN-SUFFIX,ai.example" {
+			ini += "ruleset=REJECT,[]DOMAIN,rr99.ai.example\n"
+		}
+		e.web.set("/base.ini", ini+"ruleset=Rest,[]FINAL")
+		e.ok(e.RefreshFeed(t.Context(), e.config().Base.URL))
+		if out := e.output("d1"); !strings.Contains(out.Error, "重新审核") || !good.At.Equal(out.At) || !bytes.Equal(good.Content, out.Content) {
+			t.Fatal("stale dynamic output", out.Error)
+		}
+	}
+	_, rev, err := e.Draft()
+	e.ok(err)
+	e.ok(e.ResetAILayer(t.Context(), rev))
+	review, err := e.ReviewDraft()
+	e.ok(err)
+	_, err = e.PublishReviewed(t.Context(), review.Revision, review.Stamp)
+	e.ok(err)
+	if out := e.output("d1"); out.Error != "" || bytes.Contains(out.Content, []byte("DOMAIN-REGEX,")) {
+		t.Fatal("failed to reset", out.Error)
+	}
+}

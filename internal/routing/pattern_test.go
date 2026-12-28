@@ -149,15 +149,19 @@ func TestPatternFieldsNeverFallBackToExact(t *testing.T) {
 	if got := encoded(t, set(host)); got != `{"action":"set","domain":"download.example.org","line":"bulk"}` {
 		t.Fatal(got)
 	}
-	// Without an anchor, a dynamic edit must fail even when the exact
-	// operation would succeed. Removing it cannot delete an exact exception.
-	cfg, _ := preview(t, config(), base(), set(host))
-	deny(t, cfg, base(), Change{Action: "remove", Domain: host, Match: "keyword", Pattern: "a"})
+	// Even with a valid anchor, removing a dynamic exception cannot delete an exact one.
+	resolve := base(inline("anchor", "Sites", "DOMAIN-SUFFIX,example.org"))
+	cfg, _ := preview(t, dynamicConfig(), resolve, set(host))
+	deny(t, cfg, resolve, Change{Action: "remove", Domain: host, Match: "keyword", Pattern: "a"})
+	cfg = manual()
+	cfg.Devices[0].Format = "mihomo"
 	for _, c := range []Change{
-		{Action: "set", Domain: host, Line: "bulk", Match: "suffix"},
+		{Action: "set", Domain: host, Line: "bulk", Match: "suffix", Pattern: "a"},
+		{Action: "set", Domain: host, Line: "bulk", Match: "suffix", Before: "anchor"},
+		{Action: "remove", Domain: host, Line: "bulk", Match: "suffix"},
 		{Action: "set", Domain: host, Line: "bulk", Pattern: "a"},
 		{Action: "manual_add", Domain: "extra.test", Layer: ref("layer", "mine"), Section: ref("section", "own:one"), Match: "suffix"},
 	} {
-		deny(t, manual(), base(), c)
+		deny(t, cfg, resolve, c)
 	}
 }

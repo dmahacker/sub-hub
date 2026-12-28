@@ -16,13 +16,36 @@ func (out *previewResult) sectionLabel(s snapshot, id string) string {
 	return ref("section", id)
 }
 
+func (out *previewResult) conflictRule(before snapshot, section string, index int, r rules.Rule, domain string, dynamic, unknown bool) (string, string) {
+	if !out.admin {
+		rule := safeRule(r)
+		if dynamic && (r.Type == "DOMAIN" || r.Type == "DOMAIN-SUFFIX") {
+			rule = r.Type + "," + ref("rule", r.String())
+		}
+		return rule, ref("section", section) + " " + rule
+	}
+	rule := adminRule(r, domain)
+	if dynamic && (r.Type == "DOMAIN" || r.Type == "DOMAIN-SUFFIX") && validDomain(r.Value) {
+		rule = r.String()
+	}
+	detail := fmt.Sprintf("原第 %d 段第 %d 条 %s", before.index(section)+1, index+1, rule)
+	if unknown {
+		detail += "（可能命中）"
+	}
+	return rule, detail
+}
+
 // Show the edited rule, not merely the first hit: earlier sections may mask
 // the edit, and the effective target and section order can vary by device.
 func (e edit) adminDiff(cfg model.Config, device string, domains []string, before, after snapshot) []string {
 	var diff []string
 	add := func(sign string, s snapshot, section int, domain string) {
 		line := destination(cfg, s.categories[e.category].Target)
-		diff = append(diff, fmt.Sprintf("%s %s · 第 %d 段 DOMAIN,%s → %s", sign, device, section+1, domain, line))
+		rule := "DOMAIN," + domain
+		if e.Match != "" {
+			rule = e.pattern.Rule().String()
+		}
+		diff = append(diff, fmt.Sprintf("%s %s · 第 %d 段 %s → %s", sign, device, section+1, rule, line))
 	}
 	if e.Action == "manual_target" {
 		// Routes count traffic once per domain, but a category retarget edits

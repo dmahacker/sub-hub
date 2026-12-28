@@ -17,7 +17,7 @@ func condition(r rules.Rule, domain string) (hit, unknown bool) {
 	case "DOMAIN":
 		return domain == r.Value, false
 	case "DOMAIN-SUFFIX":
-		return domain == r.Value || strings.HasSuffix(domain, "."+r.Value), false
+		return under(domain, r.Value), false
 	case "DOMAIN-KEYWORD":
 		return strings.Contains(domain, r.Value), false
 	case "DOMAIN-REGEX":
@@ -27,6 +27,13 @@ func condition(r rules.Rule, domain string) (hit, unknown bool) {
 		return false, true
 	}
 	return false, true
+}
+
+func (s snapshot) condition(section string, r rules.Rule, domain string) (bool, bool) {
+	if p, ok := s.patterns[section]; ok {
+		return p.Matches(domain), false
+	}
+	return condition(r, domain)
 }
 
 type hit struct {
@@ -39,7 +46,7 @@ func (s snapshot) match(domain string) hit {
 	m := hit{category: s.Final, rule: rules.Rule{Type: "FINAL"}}
 	for _, sec := range s.Sections {
 		for _, r := range sec.Rules {
-			matched, unknown := condition(r, domain)
+			matched, unknown := s.condition(sec.ID, r, domain)
 			m.uncertain = m.uncertain || unknown
 			if matched {
 				m.section, m.category, m.rule = sec.ID, sec.Category, r
@@ -69,30 +76,19 @@ func (ls layers) protected(sec rules.Section, c rules.Category, r rules.Rule) bo
 // read of the feeds. A refresh can change an anchor's target without changing
 // its ID, or introduce a conditional block even below the original first hit.
 func CheckExceptions(overlay model.Overlay, resolved rules.Resolved) error {
-	if len(overlay.Sections) == 0 {
-		return nil
-	}
-	s := snapshot{Resolved: resolved, categories: make(map[string]rules.Category)}
-	for _, cat := range s.Categories {
-		s.categories[cat.Name] = cat
-	}
-	for _, sec := range overlay.Sections {
-		if len(sec.Rules) != 1 {
+	for _, problem := range resolved.Problems {
+		if problem.Layer == LayerID {
 			return errUnsafe
 		}
-		r, err := rules.ParseRule(sec.Rules[0])
-		e := edit{layer: LayerID, section: sec.ID, category: sec.Category, Change: Change{Domain: r.Value}}
-		if err != nil || !exactDomain(r) || !e.isolated(s, false) || e.category == s.Final {
-			return errUnsafe
-		}
-		if err := e.below(model.Config{}, "", r.Value, snapshot{}, s, nil); err != nil {
-			return err
-		}
 	}
-	return nil
+	s, err := resolvedSnapshot(resolved)
+	if err != nil {
+		return err
+	}
+	return s.checkExceptions(overlay)
 }
 
-// Check every possible match below the edited exact rule, including rules
+// Check every possible match below the edited rule, including rules
 // hidden behind the first hit. Conditional blocks ahead of the exception stay
 // ahead of it and are represented as uncertainty in the route instead.
 func (e edit) below(cfg model.Config, device, domain string, before, s snapshot, out *previewResult) error {
@@ -101,10 +97,23 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 		return nil
 	}
 	fallthroughToFinal := true
+	anchor := ""
+	if e.Match != "" && out != nil {
+		var err error
+		anchor, err = dynamicAnchor(s, e.pattern)
+		if err != nil {
+			return err
+		}
+	}
 	for _, sec := range s.Sections[at+1:] {
 		cat := s.categories[sec.Category]
 		for i, r := range sec.Rules {
-			matches, unknown := condition(r, domain)
+			var matches, unknown bool
+			if e.Match != "" {
+				matches, unknown = e.pattern.intersects(r)
+			} else {
+				matches, unknown = s.condition(sec.ID, r, domain)
+			}
 			if !matches && !unknown {
 				continue
 			}
@@ -114,23 +123,27 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 			if cat.Target.Kind == model.ToReject {
 				return errUnsafe
 			}
-			if out != nil && layers(cfg.Layers).protected(sec, cat, r) {
-				if len(out.Warnings) >= 256 {
-					return errUnsafe
-				}
-				out.Manual = true
-				var detail string
-				if out.admin {
-					detail = fmt.Sprintf("原第 %d 段第 %d 条 %s", before.index(sec.ID)+1, i+1, adminRule(r, domain))
-					if unknown {
-						detail += "（可能命中）"
-					}
-				} else {
-					detail = ref("section", sec.ID) + " " + safeRule(r)
-				}
-				original := before.categories[sec.Category].Target
-				out.warn(device, domain, fmt.Sprintf("涉及人工规则优先级：%s → %s", detail, destination(cfg, original)))
+			if out == nil {
+				continue
 			}
+			manual := layers(cfg.Layers).protected(sec, cat, r)
+			// Inserting before a section can mask more than its covering
+			// suffix, including exact exceptions in a subscribed list.
+			sameSection := sec.ID == anchor && !(r.Type == "DOMAIN-SUFFIX" && under(e.Domain, r.Value))
+			if !manual && !sameSection {
+				continue
+			}
+			if len(out.Warnings) >= 256 {
+				return errUnsafe
+			}
+			out.Manual = true
+			line := destination(cfg, before.categories[sec.Category].Target)
+			rule, detail := out.conflictRule(before, sec.ID, i, r, domain, e.Match != "", unknown)
+			kind, message := "priority", "涉及人工规则优先级"
+			if !manual {
+				kind, message = "anchor", "涉及同段规则优先级"
+			}
+			out.warn(kind, device, domain, rule, line, fmt.Sprintf("%s：%s → %s", message, detail, line))
 		}
 	}
 	final := s.categories[s.Final]
@@ -139,7 +152,8 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 	}
 	if out != nil && fallthroughToFinal && layers(cfg.Layers).protected(rules.Section{}, final, rules.Rule{}) {
 		out.Manual = true
-		out.warn(device, domain, "涉及人工规则优先级：FINAL → "+destination(cfg, final.Target))
+		line := destination(cfg, final.Target)
+		out.warn("priority", device, domain, "FINAL", line, "涉及人工规则优先级：FINAL → "+line)
 	}
 	return nil
 }
@@ -195,6 +209,14 @@ func (e edit) inspect(cfg model.Config, device string, before, after snapshot, o
 	if out.admin {
 		out.Diff = append(out.Diff, e.adminDiff(cfg, device, domains, before, after)...)
 	}
+	if e.Match != "" {
+		checked := after
+		if e.Action == "remove" {
+			checked = before
+		}
+		out.dynamic.devices[device] = routeSnapshots{before: before, after: after}
+		return e.below(cfg, device, e.Domain, before, checked, out)
+	}
 	for _, domain := range domains {
 		b, a := before.match(domain), after.match(domain)
 		from, to := before.categories[b.category].Target, after.categories[a.category].Target
@@ -213,10 +235,11 @@ func (e edit) inspect(cfg model.Config, device string, before, after snapshot, o
 			if e.section == "" {
 				return errUnsafe
 			}
-			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", out.sectionLabel(before, e.section), domain, destination(cfg, before.categories[e.category].Target)))
+			line := destination(cfg, before.categories[e.category].Target)
+			out.warn("manual_target", device, domain, "DOMAIN,"+domain, line, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", out.sectionLabel(before, e.section), domain, line))
 		case "manual_move":
 			bi, ai := before.index(e.section), after.index(e.section)
-			out.warn(device, domain, fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", out.sectionLabel(before, e.section), domain, bi+1, ai+1))
+			out.warn("manual_move", device, domain, "DOMAIN,"+domain, destination(cfg, before.categories[e.category].Target), fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", out.sectionLabel(before, e.section), domain, bi+1, ai+1))
 			if bi < ai {
 				checked = before
 			}
@@ -344,7 +367,7 @@ func (e edit) isolated(s snapshot, mayBeAbsent bool) bool {
 		if sec.Category != e.category {
 			continue
 		}
-		if sec.ID != e.section || !e.owns(sec) || len(sec.ChangedBy) != 0 || len(sec.Rules) != 1 || sec.Rules[0] != (rules.Rule{Type: "DOMAIN", Value: e.Domain}) {
+		if sec.ID != e.section || !e.owns(sec) || len(sec.ChangedBy) != 0 || len(sec.Rules) != 1 || sec.Rules[0] != e.rule() {
 			return false
 		}
 		found = true

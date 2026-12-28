@@ -30,11 +30,21 @@ type Change struct {
 }
 
 type Result struct {
-	Manual   bool     `json:"manual"`
-	Devices  []string `json:"devices"`
-	Diff     []string `json:"diff"`
-	Routes   []Route  `json:"routes"`
-	Warnings []string `json:"warnings"`
+	Manual    bool       `json:"manual"`
+	Devices   []string   `json:"devices"`
+	Diff      []string   `json:"diff"`
+	Routes    []Route    `json:"routes"`
+	Warnings  []string   `json:"warnings"`
+	Conflicts []Conflict `json:"conflicts,omitempty"`
+	dynamic   *dynamicPreview
+}
+
+type Conflict struct {
+	Kind   string `json:"kind"`
+	Device string `json:"device"`
+	Rule   string `json:"rule"`
+	Line   string `json:"line"`
+	Detail string `json:"detail"`
 }
 
 type Route struct {
@@ -43,10 +53,11 @@ type Route struct {
 	Before    string `json:"before"`
 	After     string `json:"after"`
 	Uncertain bool   `json:"uncertain"`
+	Shadowed  bool   `json:"shadowed"`
 }
 
 var (
-	errChange = errors.New("仅支持定位明确的本地精确域名变更，请检查操作、引用和线路")
+	errChange = errors.New("仅支持定位明确的本地域名变更，请检查操作、引用和线路")
 	errScope  = errors.New("没有可用的授权设备，或共享层超出授权范围，请使用单独的层或扩大授权")
 	errRules  = errors.New("规则解析或引用校验失败，请先检查已发布配置")
 	errUnsafe = errors.New("不能修改或绕过拦截、默认或兜底规则，或无法确认变更范围")
@@ -103,9 +114,16 @@ func checkChanges(cfg model.Config, changes []Change) (int, error) {
 	layer := LayerID
 	seen := map[string]bool{}
 	for _, c := range changes {
-		// Never interpret a dynamic scope as an exact or manual edit.
 		if c.Match != "" || c.Pattern != "" {
-			return -1, errChange
+			if c.Action != "set" && c.Action != "remove" {
+				return -1, errChange
+			}
+			if len(changes) != 1 {
+				return -1, ErrManualBatch
+			}
+			if _, err := ParsePattern(c); err != nil {
+				return -1, err
+			}
 		}
 		if strings.HasPrefix(c.Action, "manual_") {
 			if len(changes) != 1 {
@@ -147,6 +165,7 @@ func checkChanges(cfg model.Config, changes []Change) (int, error) {
 type snapshot struct {
 	rules.Resolved
 	categories map[string]rules.Category
+	patterns   map[string]Pattern // only verified, isolated AI sections
 }
 
 func load(cfg model.Config, device model.Device, resolve Resolve) (snapshot, error) {
@@ -154,11 +173,11 @@ func load(cfg model.Config, device model.Device, resolve Resolve) (snapshot, err
 	if err != nil || len(r.Problems) != 0 || r.Final == "" {
 		return snapshot{}, errRules
 	}
-	s := snapshot{Resolved: r, categories: make(map[string]rules.Category)}
+	s, err := resolvedSnapshot(r)
+	if err != nil {
+		return snapshot{}, err
+	}
 	for _, c := range r.Categories {
-		if c.Name == "" || s.categories[c.Name].Name != "" {
-			return snapshot{}, errRules
-		}
 		switch c.Target.Kind {
 		case model.ToLine, model.ToDefault:
 			if !validLine(cfg, destination(cfg, c.Target)) {
@@ -166,6 +185,29 @@ func load(cfg model.Config, device model.Device, resolve Resolve) (snapshot, err
 			}
 		case model.ToReject, model.ToDirect:
 		default:
+			return snapshot{}, errRules
+		}
+	}
+	if slices.Contains(device.Layers, LayerID) {
+		for _, layer := range cfg.Layers {
+			if layer.ID != LayerID {
+				continue
+			}
+			if layer.Feed != nil {
+				return snapshot{}, errUnsafe
+			}
+			if err := s.checkExceptions(layer.Overlay); err != nil {
+				return snapshot{}, err
+			}
+		}
+	}
+	return s, nil
+}
+
+func resolvedSnapshot(r rules.Resolved) (snapshot, error) {
+	s := snapshot{Resolved: r, categories: make(map[string]rules.Category)}
+	for _, c := range r.Categories {
+		if c.Name == "" || s.categories[c.Name].Name != "" {
 			return snapshot{}, errRules
 		}
 		s.categories[c.Name] = c
@@ -230,6 +272,9 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 	}
 	var before []snapshot
 	for _, d := range affected {
+		if changes[0].Match != "" && d.Format != "mihomo" {
+			return model.Config{}, Result{}, errors.New("动态规则仅支持 Mihomo 输出")
+		}
 		s, err := load(cfg, d, resolve)
 		if err != nil {
 			return model.Config{}, Result{}, err
@@ -250,6 +295,10 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 			return model.Config{}, Result{}, err
 		}
 		edits = append(edits, e)
+		if e.Match != "" {
+			result.Manual = true
+			result.dynamic = &dynamicPreview{pattern: e.pattern, section: e.section, remove: e.Action == "remove", defaultLine: cfg.DefaultLine, devices: make(map[string]routeSnapshots)}
+		}
 		if !admin {
 			result.Diff = append(result.Diff, e.diff...)
 		} else if e.Action == "manual_target" {
@@ -283,6 +332,8 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 	return next, result.Result, nil
 }
 
-func (r *Result) warn(device, domain, message string) {
-	r.Warnings = append(r.Warnings, fmt.Sprintf("%s · %s：%s", device, domain, message))
+func (r *Result) warn(kind, device, domain, rule, line, message string) {
+	detail := fmt.Sprintf("%s · %s：%s", device, domain, message)
+	r.Warnings = append(r.Warnings, detail)
+	r.Conflicts = append(r.Conflicts, Conflict{Kind: kind, Device: device, Rule: rule, Line: line, Detail: detail})
 }
