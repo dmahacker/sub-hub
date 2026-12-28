@@ -51,6 +51,31 @@ func (s *Service) PrepareAILayer(devices []string) error {
 	return err
 }
 
+// ResetAILayer stages only an empty overlay. A stale anchor can make the
+// published configuration impossible to preview, so validate the clean
+// candidate, not the broken baseline. Publication still needs manual review.
+func (s *Service) ResetAILayer(ctx context.Context, revision int64) error {
+	s.generate.Lock()
+	defer s.generate.Unlock()
+	cfg, p, err := s.cleanBase()
+	if err != nil {
+		return err
+	}
+	if revision != p.Revision {
+		return store.ErrConflict
+	}
+	layer := reservedLayer(cfg)
+	if layer == nil || layer.Feed != nil || len(layer.Overlay.Sections) == 0 {
+		return errors.New("没有可清空的 AI 规则")
+	}
+	layer.Overlay = model.Overlay{}
+	if err := s.validateCandidate(ctx, cfg); err != nil {
+		return err
+	}
+	_, err = s.st.SaveDraft(cfg, revision)
+	return err
+}
+
 func (s *Service) AIResolve(cfg model.Config, layers []string) (rules.Resolved, error) {
 	return s.resolve(cfg, layers)
 }

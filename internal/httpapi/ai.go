@@ -140,6 +140,18 @@ func (s *server) aiAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		err = s.Service.PrepareAILayer(in.Devices)
+	case "reset-layer":
+		var in struct {
+			Revision int64
+			Confirm  bool
+		}
+		if err = readStats(w, r, &in); err != nil {
+			return err
+		}
+		if !in.Confirm {
+			return errors.New("请确认清空 AI 专用层")
+		}
+		err = s.Service.ResetAILayer(r.Context(), in.Revision)
 	case "preview", "approve", "approve-manual":
 		var in approvalRequest
 		if err = readStats(w, r, &in); err != nil {

@@ -103,7 +103,7 @@ export function Problems({ v }: { v: View }) {
       )}
       {aiWarnings.length > 0 && (
         <Notice kind="warn">
-          <strong>AI 专用层（只读）</strong> · 请核对<Link to={`/traffic?tab=mine&layer=${AI_LAYER}`}>受影响的规则</Link>，在 AI 工作台重新分析。
+          <strong>AI 专用层（只读）</strong> · 请核对<Link to={`/traffic?tab=mine&layer=${AI_LAYER}`}>受影响的规则</Link>。如需重建，请在<Link to="/ai?tab=access">接入与授权中清空专用层</Link>，人工发布草稿后再重新分析。
           <ul>{aiWarnings.map((p, i) => <li key={i}>{plain(sectionName(p.object))}：{p.message}</li>)}</ul>
         </Notice>
       )}

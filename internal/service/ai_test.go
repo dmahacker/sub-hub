@@ -62,3 +62,44 @@ func TestRefreshFeedProtectsAgainstAIBypass(t *testing.T) {
 		t.Fatal("unrelated reject prevented recovery", out.Error)
 	}
 }
+
+func TestResetAILayerRepairsStaleAnchorThroughDraft(t *testing.T) {
+	e := setup(t)
+	e.publishAIException()
+	e.web.set("/base.ini", "ruleset=AI,[]DOMAIN,new.example\nruleset=Rest,[]FINAL")
+	e.ok(e.RefreshFeed(t.Context(), e.config().Base.URL))
+	live, version, err := e.Published()
+	e.ok(err)
+	view, err := e.View(live.Devices[0].Layers)
+	e.ok(err)
+	if len(view.Problems) != 1 || view.Problems[0].Layer != AILayerID {
+		t.Fatalf("expected stale AI anchor, got %+v", view.Problems)
+	}
+	cfg, rev, err := e.Draft()
+	e.ok(err)
+	reservedLayer(cfg).Overlay = model.Overlay{}
+	if _, err := e.SaveDraft(t.Context(), cfg, rev); err == nil {
+		t.Fatal("generic editor reset reserved layer")
+	}
+	if err := e.ResetAILayer(t.Context(), rev-1); err == nil {
+		t.Fatal("stale reset confirmation accepted")
+	}
+	e.ok(e.ResetAILayer(t.Context(), rev))
+	draft, next, err := e.Draft()
+	e.ok(err)
+	if next != rev+1 || len(historyDiff(cfg, draft)) != 0 || !bytes.Contains(e.output("d1").Content, []byte("download.ai.example")) {
+		t.Fatal("reset changed more than the draft layer contents")
+	}
+	if err := e.ResetAILayer(t.Context(), next); err == nil {
+		t.Fatal("reset on dirty draft")
+	}
+	review, err := e.ReviewDraft()
+	e.ok(err)
+	v, err := e.PublishReviewed(t.Context(), next, review.Stamp)
+	e.ok(err)
+	if out := e.output("d1"); v != version+1 || out.Error != "" || bytes.Contains(out.Content, []byte("download.ai.example")) {
+		t.Fatal(v, out.Error)
+	}
+	_, _, err = routing.Preview(draft, []string{"d1"}, []routing.Change{{Action: "set", Domain: "new.example", Line: "l2"}}, e.AIResolve)
+	e.ok(err)
+}

@@ -19,7 +19,7 @@ export async function aiPost<T = void>(action: string, body: unknown = {}): Prom
   try {
     return await api<T>('POST', `/ai/${action}`, body)
   } finally {
-    if (['layer', 'approve', 'approve-manual'].includes(action)) {
+    if (['layer', 'reset-layer', 'approve', 'approve-manual'].includes(action)) {
       refresh('draft')
       refresh()
     }

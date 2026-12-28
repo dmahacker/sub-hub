@@ -156,13 +156,29 @@ function LayerSettings({ data }: { data: Workspace }) {
     await aiPost('layer', { devices })
     toast({ text: '已写入草稿，检查后请在页面下方发布' })
   })
-  const staged = draft.data?.config.layers.some((l) => l.id === AI_LAYER)
+  const staged = draft.data?.config.layers.find((l) => l.id === AI_LAYER)
+  const [resetRevision, setResetRevision] = useState<number>()
+  const [reset] = useAction(async () => {
+    await aiPost('reset-layer', { revision: resetRevision, confirm: true })
+    toast({ text: '已将清空操作写入草稿，请检查后人工发布' })
+  })
+  const count = staged?.overlay.sections?.length ?? 0
+  const affected = draft.data?.config.devices.filter((d) => d.layers?.includes(AI_LAYER)).map((d) => d.name) ?? []
   return (
     <section className="ai-panel stack">
       <header><h2>AI 专用层</h2><p className="hint">这是规则生效的范围，与读取流量的授权分开。创建后仍需人工发布草稿。</p></header>
       {data.layer || staged ? <>
-        <p>{data.layer ? '已发布' : '草稿待发布'} · 只能通过审批修改内容，可按设备停用或复制为人工覆盖。</p>
+        <p>{data.layer ? '已发布' : '草稿待发布'} · 规则只读，可按设备停用或复制为人工覆盖。</p>
         <div className="inline"><Link className="button" to={`/traffic?tab=mine&layer=${AI_LAYER}`}>预览专用层</Link><Link to="/devices">管理设备</Link></div>
+        {data.layer && count > 0 && <>
+          <p className="hint">规则失效时可清空全部 AI 例外，人工发布后再重新分析。{data.dirty && '请先处理未发布的草稿。'}</p>
+          <div><Button kind="danger" disabled={data.dirty} onClick={() => setResetRevision(draft.data?.revision)}>清空专用层</Button></div>
+        </>}
+        {resetRevision !== undefined && <FormDialog title="清空全部 AI 例外？" submit="确认写入草稿" danger onClose={() => setResetRevision(undefined)} onSubmit={reset}
+          disabled={data.dirty || draft.data?.revision !== resetRevision}
+          description={`将从草稿移除全部 ${count} 条 AI 例外，包括仍有效的规则。保留人工规则和设备选择。检查并人工发布前，线上配置不变。`}>
+          <p className="break">启用该层的设备：{affected.join('、') || '无'}</p>
+        </FormDialog>}
       </> : <>
         <Selection label="启用专用层的设备" list={data.devices} selected={devices} onChange={setDevices} />
         <div><Button busy={busy} disabled={!data.version || data.dirty || !devices.length} onClick={() => void create()}>创建专用层草稿</Button></div>

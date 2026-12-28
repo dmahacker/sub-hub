@@ -80,6 +80,7 @@ func TestAIAccess(t *testing.T) {
 	e.want(401, request(token, true, ""))
 	e.cookie = nil
 	e.want(401, e.do("GET", "/api/ai", nil, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }))
+	e.want(401, e.do("POST", "/api/ai/reset-layer", aiMap{"revision": 1, "confirm": true}, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }))
 }
 func TestAIProposalFlow(t *testing.T) {
 	e := aiSetup(t)
@@ -158,6 +159,14 @@ func TestAIProposalFlow(t *testing.T) {
 	history, err := e.st.History()
 	if err != nil || len(history) != 3 || history[0].Source != "builtin:fake" || history[0].ProposalID != p["id"] || history[0].Title == "" || strings.Contains(history[0].Title, "private-traffic") {
 		t.Fatalf("published metadata after clear: %+v, %v", history, err)
+	}
+	d := decode[draftReply](t, e.want(200, e.do("GET", "/api/draft", nil)))
+	e.want(400, e.do("POST", "/api/ai/reset-layer", aiMap{"revision": d.Revision}))
+	e.want(400, e.do("POST", "/api/ai/reset-layer", aiMap{"revision": d.Revision, "confirm": true, "overlay": aiMap{}}))
+	e.want(409, e.do("POST", "/api/ai/reset-layer", aiMap{"revision": d.Revision - 1, "confirm": true}))
+	aiPost(e, "reset-layer", aiMap{"revision": d.Revision, "confirm": true})
+	if state := aiGet(e); state["dirty"] != true || state["version"] != float64(3) || state["layer"] != true {
+		t.Fatal("reset bypassed draft review", state)
 	}
 }
 
