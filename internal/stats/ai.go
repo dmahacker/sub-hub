@@ -223,7 +223,7 @@ func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, 
 			case row.Line == DBNotApplicable:
 				row.Line = ""
 			default:
-				row.Line = aiLabel("line", row.Line)
+				row.Line = db.aiLabel("line", row.Line)
 			}
 			row.Verified = row.Device != "" && row.Domain != "" && row.Line != "" && !modified
 			result.Rows = append(result.Rows, row)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,9 @@ func TestAISamplesOriginAndWindows(t *testing.T) {
 	if got := samples(start, end, "cdn.example", ""); len(got.Rows) != 3 || got.Rows[2].Domain != "" || got.Rows[2].Verified || got.Rows[2].Bytes != 5 {
 		t.Fatalf("target and missing-domain rows: %+v", got)
 	}
+	if got := samples(start, end, ""); len(got.Rows) != 1 || got.Rows[0].Domain != "" || got.Rows[0].Verified || got.Rows[0].Bytes != 5 {
+		t.Fatalf("missing domain only: %+v", got)
+	}
 	if len(all.Rows) != 4 || all.Rows[2].Verified || all.Rows[3].Verified || all.Rows[3].Domain != "" || strings.Contains(all.Rows[3].Line, "node.example") || all.Coverage.Unknown != (QueryAmount{}) {
 		t.Fatalf("scoped: %+v", all)
 	}
@@ -155,6 +159,104 @@ func TestAIQuerySafeDrilldown(t *testing.T) {
 	}
 	if got := run(Query{Instances: []string{second}, Filters: map[string][]string{"instance": {scope.Instances[0]}}}); len(got.Rows) != 0 || len(got.Coverage.Instances) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestAIQueryTime(t *testing.T) {
+	db, scope, second := aiFixture(t)
+	start := scope.Now.Add(-2 * time.Minute)
+	mid := start.Add(time.Minute)
+	run := func(q Query) aiQueryResult {
+		t.Helper()
+		return dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q)).(aiQueryResult)
+	}
+	q := Query{GroupBy: "time", From: start, To: scope.Now, Limit: 1}
+	first := run(q)
+	if !first.Truncated || first.TotalRows != 2 || len(first.Rows) != 1 || first.Rows[0].QueryAmount != (QueryAmount{4, 5}) || first.Coverage.Unknown != (QueryAmount{}) {
+		t.Fatalf("scope and first minute: %+v", first)
+	}
+	if first.Granularity != "minute" || !first.Rows[0].From.Equal(start) || !first.Rows[0].To.Equal(mid) {
+		t.Fatalf("first interval: %+v", first)
+	}
+	q.Offset = 1
+	last := run(q)
+	if last.Truncated || len(last.Rows) != 1 || last.Rows[0].Download != 27 || last.Rows[0].Key == first.Rows[0].Key {
+		t.Fatalf("second minute: %+v", last)
+	}
+	q.Offset, q.Limit, q.To = 0, 0, mid
+	if got := run(q); len(got.Rows) != 1 || got.Rows[0] != first.Rows[0] {
+		t.Fatalf("exclusive end: %+v", got)
+	}
+	q.To = scope.Now
+	q.Filters = map[string][]string{"time": {last.Rows[0].Key}, "domain": {"v:cdn.example"}}
+	q.GroupBy = "line"
+	if got := run(q); len(got.Rows) != 2 || got.Rows[0].Download != 15 || got.Rows[1].Download != 1 {
+		t.Fatalf("time drilldown: %+v", got)
+	}
+	scope.Instances = append(scope.Instances, second)
+	q = Query{GroupBy: "time", From: start, To: scope.Now}
+	if got := run(q); got.TotalRows != 3 || got.Rows[2].Instance != scope.Instances[0] || got.Rows[2].Download != 27 {
+		t.Fatalf("separate instances: %+v", got)
+	}
+}
+
+func TestAIQueryTimeCalendar(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	scope.Days = 10
+	at := scope.Now.Add(-2 * time.Minute)
+	before := at.Add(-time.Minute)
+	s := Segment{ID: "earlier", State: "latest", Config: "before", From: before, To: at}
+	if err := db.Commit(t.Context(), Batch{InstanceID: scope.Instances[0], Generation: 1, Sequence: 2, Rows: []BucketRow{
+		{Minute: before, Observed: s, Origin: s, Domain: "cdn.example", Download: 42},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		zone     string
+		duration time.Duration
+		label    string
+	}{
+		{"UTC", 7 * time.Hour, "2026-12-28T10:00:00Z/2026-12-28T10:02:00Z"},
+		{"Pacific/Honolulu", 8 * 24 * time.Hour, "2026-12-28T00:00:00-10:00/2026-12-28T00:02:00-10:00"},
+	} {
+		q := Query{GroupBy: "time", Timezone: tc.zone, From: scope.Now.Add(-tc.duration), To: scope.Now, Filters: map[string][]string{"domain": {"v:cdn.example"}}}
+		got := dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q)).(aiQueryResult)
+		if len(got.Rows) != 2 || got.Rows[0].Download != 42 || got.Rows[1].QueryAmount != (QueryAmount{4, 21}) || got.Rows[1].Label != tc.label {
+			t.Errorf("%s hour/day boundary: %+v", tc.zone, got)
+		}
+	}
+}
+
+func TestAIQueryPersistentAliases(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	query := func(db *DB, scope AIScope, q Query) aiQueryResult {
+		t.Helper()
+		return dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q)).(aiQueryResult)
+	}
+	q := Query{GroupBy: "sourceIP"}
+	// Simulate upgrading an existing traffic.db without a key table.
+	if _, err := db.db.Exec(`DROP TABLE ai_alias_key`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openTestDB(t, filepath.Dir(db.path))
+	original := query(db, scope, q).Rows[0]
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestDB(t, filepath.Dir(db.path))
+	if got := query(reopened, scope, q).Rows[0]; got != original {
+		t.Fatal("IP alias changed on reopen")
+	}
+	filter := Query{Filters: map[string][]string{"sourceIP": {original.Key}}}
+	if got := query(reopened, scope, filter); len(got.Rows) != 1 || got.Rows[0].Download != 21 {
+		t.Fatalf("stored alias drilldown: %+v", got)
+	}
+	other, otherScope, _ := aiFixture(t)
+	if query(other, otherScope, q).Rows[0].Key == original.Key {
+		t.Fatal("separate databases share the same alias key")
 	}
 }
 
