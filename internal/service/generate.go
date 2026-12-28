@@ -16,6 +16,7 @@ import (
 	"subhub/internal/lines"
 	"subhub/internal/model"
 	"subhub/internal/render"
+	"subhub/internal/routing"
 	"subhub/internal/rules"
 	"subhub/internal/store"
 )
@@ -165,6 +166,12 @@ func (s *Service) build(cfg model.Config, layers []string, set nodeSet) (rules.R
 	r, err := s.resolve(cfg, layers)
 	if err != nil {
 		return r, render.IR{}, nil, err
+	}
+	if layer := reservedLayer(cfg); layer != nil && slices.Contains(layers, AILayerID) {
+		if routing.CheckExceptions(layer.Overlay, r) != nil {
+			r.Problems = append(r.Problems, rules.Problem{Layer: AILayerID, Object: layer.Name, Blocking: true,
+				Message: "AI 例外可能绕过拦截或已失效，请重新审核，必要时清空 AI 规则层"})
+		}
 	}
 	for _, p := range r.Problems {
 		if p.Blocking {

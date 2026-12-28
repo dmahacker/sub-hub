@@ -65,6 +65,33 @@ func (ls layers) protected(sec rules.Section, c rules.Category, r rules.Rule) bo
 	return ls.manual(r.Origin, sec.Origin, c.Origin, c.TargetFrom) || ls.manual(sec.ChangedBy...) || ls.manual(c.ChangedBy...)
 }
 
+// CheckExceptions checks the resolved input to the renderer, not a second
+// read of the feeds. A refresh can change an anchor's target without changing
+// its ID, or introduce a conditional block even below the original first hit.
+func CheckExceptions(overlay model.Overlay, resolved rules.Resolved) error {
+	if len(overlay.Sections) == 0 {
+		return nil
+	}
+	s := snapshot{Resolved: resolved, categories: make(map[string]rules.Category)}
+	for _, cat := range s.Categories {
+		s.categories[cat.Name] = cat
+	}
+	for _, sec := range overlay.Sections {
+		if len(sec.Rules) != 1 {
+			return errUnsafe
+		}
+		r, err := rules.ParseRule(sec.Rules[0])
+		e := edit{layer: LayerID, section: sec.ID, category: sec.Category, Change: Change{Domain: r.Value}}
+		if err != nil || !exactDomain(r) || !e.isolated(s, false) || e.category == s.Final {
+			return errUnsafe
+		}
+		if err := e.below(model.Config{}, "", r.Value, snapshot{}, s, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Check every possible match below the edited exact rule, including rules
 // hidden behind the first hit. Conditional blocks ahead of the exception stay
 // ahead of it and are represented as uncertainty in the route instead.
@@ -87,7 +114,7 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 			if cat.Target.Kind == model.ToReject {
 				return errUnsafe
 			}
-			if layers(cfg.Layers).protected(sec, cat, r) {
+			if out != nil && layers(cfg.Layers).protected(sec, cat, r) {
 				if len(out.Warnings) >= 256 {
 					return errUnsafe
 				}
@@ -107,7 +134,10 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 		}
 	}
 	final := s.categories[s.Final]
-	if fallthroughToFinal && layers(cfg.Layers).protected(rules.Section{}, final, rules.Rule{}) {
+	if fallthroughToFinal && final.Target.Kind == model.ToReject {
+		return errUnsafe
+	}
+	if out != nil && fallthroughToFinal && layers(cfg.Layers).protected(rules.Section{}, final, rules.Rule{}) {
 		out.Manual = true
 		out.warn(device, domain, "涉及人工规则优先级：FINAL → "+destination(cfg, final.Target))
 	}

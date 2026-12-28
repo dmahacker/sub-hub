@@ -6,11 +6,12 @@ import (
 	"slices"
 
 	"subhub/internal/model"
+	"subhub/internal/routing"
 	"subhub/internal/rules"
 	"subhub/internal/store"
 )
 
-const AILayerID = "subhub-ai-v1"
+const AILayerID = routing.LayerID
 
 // PrepareAILayer is a human-only operation. It never publishes a draft or
 // accepts rules from the caller. Device opt-out uses the normal draft editor.

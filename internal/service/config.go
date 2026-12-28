@@ -233,7 +233,7 @@ func checkOwnRules(o model.Overlay) error {
 
 func reservedLayer(cfg model.Config) *model.Layer {
 	for i := range cfg.Layers {
-		if cfg.Layers[i].ID == "subhub-ai-v1" {
+		if cfg.Layers[i].ID == AILayerID {
 			return &cfg.Layers[i]
 		}
 	}
