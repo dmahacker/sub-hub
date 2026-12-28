@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -19,9 +20,17 @@ import (
 )
 
 type approvalRequest struct {
-	ID       string `json:"id"`
-	Selected []int  `json:"selected"`
-	Stamp    string `json:"stamp"`
+	ID             string `json:"id"`
+	Selected       []int  `json:"selected"`
+	Stamp          string `json:"stamp"`
+	ConfirmDynamic bool   `json:"confirmDynamic"`
+}
+
+// A confirmation must be unambiguous: reject duplicate keys and aliases
+// such as ConfirmDynamic rather than merging them into the same bool.
+func (in *approvalRequest) UnmarshalJSON(data []byte) error {
+	type wire approvalRequest
+	return jsonv2.Unmarshal(data, (*wire)(in), jsonv2.RejectUnknownMembers(true))
 }
 
 type reviewedChange struct {
@@ -39,6 +48,10 @@ func selectChanges(raw json.RawMessage, selected []int) ([]routing.Change, error
 	if json.Unmarshal(raw, &changes) != nil || len(selected) == 0 || len(selected) > len(changes) {
 		return nil, staleAI
 	}
+	// A selection must not turn a mixed dynamic proposal into a partial approval.
+	if len(changes) > 1 && hasDynamic(changes) {
+		return nil, staleAI
+	}
 	group := make([]routing.Change, 0, len(selected))
 	prev := -1
 	for _, index := range selected {
@@ -53,14 +66,10 @@ func selectChanges(raw json.RawMessage, selected []int) ([]routing.Change, error
 
 // Use the same complete minutes during confirmation as the reviewer saw.
 // Recompute, don't trust a candidate or a diff supplied by the browser.
-func (s *server) previewAI(ctx context.Context, p assistant.Proposal, in approvalRequest, at time.Time) (reviewedChange, error) {
+func (s *server) previewAI(ctx context.Context, p assistant.Proposal, in approvalRequest, group []routing.Change, at time.Time) (reviewedChange, error) {
 	var view reviewedChange
 	if err := s.ai.Reviewable(p); err != nil {
 		return view, staleAI
-	}
-	group, err := selectChanges(p.Changes, in.Selected)
-	if err != nil {
-		return view, err
 	}
 	cfg, base, err := s.Service.Published()
 	if err != nil {
@@ -133,7 +142,14 @@ func (s *server) review(ctx context.Context, action string, in approvalRequest) 
 	if approve && manual != p.Manual {
 		return nil, errors.New("请使用对应的独立审批入口")
 	}
-	preview, err := s.previewAI(ctx, p, in, at)
+	group, err := selectChanges(p.Changes, in.Selected)
+	if err != nil {
+		return nil, err
+	}
+	if approve && hasDynamic(group) && (!manual || !in.ConfirmDynamic) {
+		return nil, errors.New("请单独确认动态规则范围，包括未来匹配的主机")
+	}
+	preview, err := s.previewAI(ctx, p, in, group, at)
 	if !approve {
 		return preview, err
 	}
@@ -172,12 +188,23 @@ func (s *server) effect(ctx context.Context, id string) (any, error) {
 	if err := json.Unmarshal(p.Changes, &changes); err != nil {
 		return nil, staleAI
 	}
+	now := s.Now()
+	scope := s.trafficScope(p.Scope, now)
+	if hasDynamic(changes) {
+		if len(changes) != 1 {
+			return nil, staleAI
+		}
+		pattern, err := routing.ParsePattern(changes[0])
+		if err != nil {
+			return nil, staleAI
+		}
+		return evidence.EffectForPattern(ctx, s.StatsDB, s.Store, scope, now, p.Version, pattern)
+	}
 	var domains []string
 	for _, c := range changes {
 		if c.Domain != "" {
 			domains = append(domains, c.Domain)
 		}
 	}
-	now := s.Now()
-	return evidence.Effect(ctx, s.StatsDB, s.Store, s.trafficScope(p.Scope, now), now, p.Version, domains)
+	return evidence.Effect(ctx, s.StatsDB, s.Store, scope, now, p.Version, domains)
 }

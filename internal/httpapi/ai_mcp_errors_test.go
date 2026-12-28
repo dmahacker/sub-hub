@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -101,5 +102,84 @@ func TestAIMCPStaleGrantHidesChangeDiagnostics(t *testing.T) {
 				t.Errorf("%s leaked routing state to stale grant: %s", tool, got)
 			}
 		}
+	}
+}
+
+func TestAIDynamicMCPDiagnostics(t *testing.T) {
+	e := dynamicSetup(t, nil)
+	call := aiMCP(e, aiMap{"devices": []string{"d1"}})
+	aiPost(e, "policy", aiMap{"global": "下载直连", "lines": aiMap{"l1": "主力"}})
+	check := func(code, hint string, changes ...aiMap) {
+		t.Helper()
+		for _, tool := range []string{"simulate_changes", "propose_changes"} {
+			args := aiMap{"changes": changes}
+			if tool == "propose_changes" {
+				args = dynamicProposal(changes...)
+			}
+			got := call(tool, args)
+			if !strings.Contains(got, `"isError":true`) || !strings.Contains(got, `"text":"`+code+":") || !strings.Contains(got, hint) ||
+				strings.Contains(got, dynamicDomain) || strings.Contains(got, "private") || strings.Contains(got, "hidden-device") {
+				t.Errorf("%s: expected redacted %s (%s), got %s", tool, code, hint, got)
+			}
+		}
+	}
+	for _, fields := range []aiMap{
+		{"match": "keyword"}, {"match": "regex", "pattern": "(private)+"}, {"match": "suffix", "pattern": "private"},
+		{"match": "global"}, {"pattern": "private"}, {"action": "manual_add", "match": "suffix"},
+		{"match": "keyword", "domain": "co.uk", "pattern": "private"},
+	} {
+		change := aiMap{"action": "set", "domain": dynamicDomain, "line": "direct"}
+		maps.Copy(change, fields)
+		check("INVALID_DYNAMIC_PATTERN", "pattern", change)
+	}
+	change := aiMap{"action": "set", "domain": dynamicDomain, "match": "keyword", "pattern": "private", "line": "direct"}
+	check("DYNAMIC_CHANGE_REQUIRES_SINGLE", "单独", aiMap{"action": "set", "domain": "test.example", "line": "l1"}, change)
+	check("DYNAMIC_CHANGE_UNAVAILABLE", "DOMAIN-SUFFIX", aiMap{"action": "set", "domain": "private.example", "match": "suffix", "line": "direct"})
+	var sim aiMap
+	aiToolText(t, call("simulate_changes", aiMap{"changes": []aiMap{change}}), &sim)
+	cfg, _, err := e.st.Published()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := cfg.Devices[0]
+	hidden.ID = "hidden-device"
+	cfg.Devices = append(cfg.Devices, hidden)
+	if _, err := e.st.Publish(cfg, e.now); err != nil {
+		t.Fatal(err)
+	}
+	check("DYNAMIC_CHANGE_UNAVAILABLE", "共享", change)
+	if rows, _ := aiGet(e)["proposals"].([]any); len(rows) != 0 {
+		t.Fatal("invalid calls created proposals")
+	}
+}
+
+func TestAIDynamicWireValidation(t *testing.T) {
+	e := dynamicSetup(t, nil)
+	call := aiMCP(e, aiMap{"devices": []string{"d1"}})
+	aiPost(e, "policy", aiMap{"global": "下载直连", "lines": aiMap{"l1": "主力"}})
+	// A malformed optional field must not silently downgrade an operation to exact.
+	for _, fields := range []aiMap{
+		{"match": ""}, {"match": nil}, {"match": "suffix", "pattern": ""}, {"pattern": nil},
+		{"Match": "suffix"}, {"match": "suffix", "confirmDynamic": true},
+	} {
+		fields["action"], fields["domain"], fields["line"] = "set", dynamicDomain, "direct"
+		for _, response := range []string{call("simulate_changes", aiMap{"changes": []aiMap{fields}}), call("propose_changes", dynamicProposal(fields))} {
+			if !strings.Contains(response, `"isError":true`) {
+				t.Errorf("accepted invalid wire input: %v", fields)
+			}
+		}
+	}
+	var exact aiMap
+	aiToolText(t, call("simulate_changes", aiMap{"changes": []aiMap{{"action": "set", "domain": "old.example", "line": "l1", "layer": "", "section": ""}}}), &exact)
+	if _, ok := exact["matchedDomains"]; ok {
+		t.Error("legacy exact request became dynamic")
+	}
+	for _, title := range []string{"", "模拟不接受提案标题"} {
+		if got := call("simulate_changes", aiMap{"changes": []aiMap{{"action": "set", "domain": "old.example", "line": "l1"}}, "title": title}); !strings.Contains(got, `"isError":true`) {
+			t.Error("simulation accepted a field outside its schema")
+		}
+	}
+	if rows, _ := aiGet(e)["proposals"].([]any); len(rows) != 0 {
+		t.Fatal("malformed changes staged")
 	}
 }

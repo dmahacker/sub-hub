@@ -74,17 +74,30 @@ hub.example.com {
 1. 先发布能正常使用的配置。在 AI 工作台选择使用 AI 层的设备，创建后按普通草稿发布。AI 层不可直接编辑，可从设备取消勾选。共享层的变更会影响所有启用它的订阅设备。
 2. 内置模型与 MCP 默认均关闭，可以只启用一种。内置模型填写 OpenAI Compatible API 前缀（例如 `https://model.example/v1`），选支持 Chat Completions 工具调用的模型。按需选择统计实例、订阅设备和回看天数（默认 7，最多 35）。整实例授权会包含无法归属到设备的流量。模型和外部客户端能看到完整域名与策略，请勿在名称、策略或对话中填写密钥。
 3. 请 AI 推断策略，核对全局要求与每条线路的用途后确认；也可手写。通过对话、手动分析或指定时区的定时任务生成待审提案。没有流量时只能做静态分析。拒绝反馈不会自动成为长期策略。
-4. 核对原始规则 Diff、可能影响的设备与历史流量模拟，选择要接受的变更再发布。手写规则需单独批准。首期只处理精确域名和受限的本地规则，不自动调整节点、兜底或拦截。未核验、依赖 IP/GEO 等条件的匹配不能当作确定节省量。配置或缓存变化后需重新预览。**模型、定时任务和 MCP 都不能自行批准或发布。**
+4. 核对原始规则 Diff、可能影响的设备与历史流量模拟，选择要接受的变更再发布。手写规则和动态域名规则需单独批准，动态规则还要明确确认未来主机范围。不自动调整节点、兜底或拦截。未核验、依赖 IP/GEO 等条件的匹配不能当作确定节省量。配置或缓存变化后需重新预览。**模型、定时任务和 MCP 都不能自行批准或发布。**
 
 运行中可在诊断卡片展开「运行步骤」，查看模型与工具的状态、耗时、脱敏摘要及服务商报告的 Token 用量。历史任务没有记录的步骤和用量无法补回。内置分析每次最多调用 24 次工具；参数错误等可纠正问题最多反馈给模型 3 次，不自动重放写操作。失败后可确认「重新运行」，使用当前模型和授权新建任务，可能产生额外费用。旧的关联对话或提案超出授权时，请改为发起新分析。
 5. 发布不等于客户端已采用。查看生成状态、拉取和后续实际路径；没有足够证据时效果仍待观察。
 
 外部 Agent 使用 Streamable HTTP 接入 `https://hub.example.com/mcp`，在 AI 工作台创建独立令牌，选择只读或允许提案，并限定范围。客户端设置 `Authorization: Bearer <令牌>`，不用网页登录凭据。令牌只显示一次，丢失请撤销重建。远程必须使用 HTTPS，并按上文配置可信反向代理；本机回环直连允许 HTTP。工具包括 `get_routing`、`query_traffic`、`explain_route`、`list_versions`、`simulate_changes`，有提交权限时另有 `suggest_policy`、`propose_changes`。
 
-外部 Agent 先用 `get_routing` 检查已发布配置。模拟或提交失败时，查看 MCP `isError: true` 返回的文本前缀：
+外部 Agent 先用 `get_routing` 检查已发布配置和设备授权，再调用 `simulate_changes`。`propose_changes` 使用相同的 `changes` 数组，另必填 `title`、`reason`、`risk`。AI 层的 `set` 需要 `domain` 和 `line`（已有线路 ID 或 `direct`），`remove` 使用原匹配条件，不传 `line`。省略 `match` 和 `pattern` 仍是精确域名；`manual_*` 不接受这两个字段。
+
+动态变更每次只传一项，`domain` 是明确的 ASCII 父域（可用 punycode，不能是裸公共后缀）。`match: "suffix"` 包括父域和所有子域，不传 `pattern`。`match: "keyword"` 或 `"regex"` 必须提供 `pattern`，只匹配父域左侧的完整相对主机名，不含父域本身。关键词是小写字母、数字、连字符组成的字面子串；受限正则做全匹配，支持转义点、简单字符类、单字符重复及固定字面分支，不写锚点或父域。示例模拟参数：
+
+```json
+{"changes":[{"action":"set","match":"regex","domain":"xn--ngstr-lra8j.com","pattern":"r+[0-9]+(---|\\.)sn-2x3[a-z0-9-]*","line":"direct"}]}
+```
+
+改向和删除要复用同一 `match`、规范化父域和模式；换范围是另一条规则。`matchedDomains` 仅表示样本中观测到的不同匹配主机数；看 `truncated`、`shadowed`、`uncertain` 和 `conflicts` 核对截断、遮挡、不确定性与优先级。没有样本时仍可核对静态差异。动态提案返回 `manual: true`；只有管理端可凭预览 `stamp` 走 `approve-manual` 并传 `confirmDynamic: true` 发布，原精确及手写审批无需此字段。
+
+模拟或提交失败时，查看 MCP `isError: true` 返回的文本前缀：
 
 - `AI_LAYER_DISABLED`：`set` / `remove` 需要目标设备 `ai: true`。请为设备启用 AI 专用层并发布草稿，令牌须覆盖该层所有设备。
 - `MANUAL_CHANGE_REQUIRES_SINGLE`：人工规则和覆盖人工规则的精确域名例外都要逐条模拟、提交、审批。每次 `changes` 只传一项。
+- `INVALID_DYNAMIC_PATTERN`：检查父域、匹配类型和模式，动态匹配仅适用于 `set` / `remove`。
+- `DYNAMIC_CHANGE_REQUIRES_SINGLE`：动态变更不能混批，须单条模拟、提交和审批。
+- `DYNAMIC_CHANGE_UNAVAILABLE`：检查共享授权、Mihomo 输出、目标线路及规则身份。所有启用设备都须有同一非 AI 来源、同一段的显式线路或直连 `DOMAIN-SUFFIX` 覆盖该父域，不能跨越潜在拦截。
 - `POLICY_NOT_CONFIRMED`：策略未确认（`policy.version` 为 0）或已不适用。请在 AI 工作台确认覆盖当前全部线路的策略，再提交提案。模拟不要求确认策略。
 ## 备份与恢复
 

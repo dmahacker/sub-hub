@@ -47,6 +47,10 @@ var failures = map[string]failure{
 	"busy":       {text: "AI 请求过多，请稍后重试"},
 	"call_limit": {text: "工具调用总次数超限，请减少查询次数后重跑"},
 
+	"dynamic_pattern":     {text: "请检查 set/remove 的父域和 match：suffix 不传 pattern，keyword 或 regex 需提供非空、受限的相对主机名 pattern", recoverable: true},
+	"dynamic_batch":       {text: "动态规则须单独模拟、提交和审批，每次 changes 仅传一项"},
+	"dynamic_unavailable": {text: "动态变更不可用，请核对共享授权、Mihomo 格式、线路及规则身份，确认各设备有同一来源和段的显式 DOMAIN-SUFFIX 覆盖父域，且不会绕过拦截"},
+
 	"model_missing":   {text: "请先选择模型"},
 	"model_address":   {text: "模型地址无效，请检查模型服务地址"},
 	"model_transport": {text: "模型连接失败，请检查服务地址和网络连接"},

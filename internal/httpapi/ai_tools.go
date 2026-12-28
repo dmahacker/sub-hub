@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"slices"
@@ -32,20 +34,26 @@ func aiTools(write bool) []airuntime.Tool {
 		}
 		return o
 	}
-	changes := schema{"type": "array", "minItems": 1, "maxItems": 32, "items": object(schema{
-		"action": schema{"type": "string", "enum": []string{"set", "remove", "manual_add", "manual_remove", "manual_target", "manual_move"}},
-		"domain": text, "line": text, "layer": text, "section": text, "before": text, "category": text}, "action")}
+	changes := schema{"type": "array", "minItems": 1, "maxItems": 32,
+		"description": "set/remove 省略 match 和 pattern 即精确域名。动态变更只能单条，须覆盖全部启用设备且有共同显式 DOMAIN-SUFFIX 段。set 指定 line（线路 ID 或 direct），remove 按原身份删除，不传 line。manual_* 不传 match、pattern。",
+		"items": object(schema{
+			"action":  schema{"type": "string", "enum": []string{"set", "remove", "manual_add", "manual_remove", "manual_target", "manual_move"}},
+			"domain":  schema{"type": "string", "description": "完整 ASCII 域名，动态匹配时为指定父域（不可为公共后缀）"},
+			"match":   schema{"type": "string", "enum": []string{"suffix", "keyword", "regex"}, "description": "suffix 含父域及任意深度子域，不传 pattern；keyword 和 regex 必须传 pattern，只匹配父域左侧的相对主机名，不含父域本身"},
+			"pattern": schema{"type": "string", "minLength": 1, "maxLength": 128, "description": `keyword 为小写字母、数字、连字符组成的字面子串；regex 为受限全匹配，点写作 \.，不加锚点或父域`},
+			"line":    text, "layer": text, "section": text, "before": text, "category": text,
+		}, "action")}
 	tools := []airuntime.Tool{
 		{Name: "get_routing", Description: "读取已发布线路、授权设备规则和策略。routing.devices[].ai 表示设备是否启用 AI 专用层；policy.version=0 表示策略未确认。使用返回的引用，勿猜测标识。", InputSchema: object(schema{})},
 		{Name: "query_traffic", Description: "按单一维度分组查询授权内统计。默认最近7天（授权不足7天则取授权范围），建议省略 from/to、instances 和 timezone；指定时用整分钟 RFC3339、授权实例 ID 和 IANA 时区。limit 默认30，最多100；filters 使用行 key 数组。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": limit, "offset": schema{"type": "integer", "minimum": 0}, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
 		{Name: "explain_route", Description: "解释指定订阅设备下完整域名的命中路径。", InputSchema: object(schema{"domain": text, "device": text}, "domain", "device")},
 		{Name: "list_versions", Description: "查询授权时间窗内包含授权设备的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
-		{Name: "simulate_changes", Description: "仅模拟，不发布。先查 get_routing：set/remove 要求目标设备 ai=true，且授权覆盖该层全部设备。set: domain + line(线路ID或direct)，remove: domain。涉及人工规则（含 explain_route 返回 manual=true 的覆盖）须逐条模拟。manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
+		{Name: "simulate_changes", Description: "仅模拟，不发布。先查 get_routing：set/remove 要求目标设备 ai=true，且授权覆盖该层全部设备。set: domain + line(线路ID或direct)，remove: domain。动态规则和涉及人工规则的变更（含 explain_route 返回 manual=true 的覆盖）须逐条模拟。manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
 	}
 	if write {
 		tools = append(tools,
 			airuntime.Tool{Name: "suggest_policy", Description: "提议全局策略和每条线路的用途（lines 为线路 ID 到说明的映射），不能自行确认。", InputSchema: object(schema{"global": text, "lines": schema{"type": "object", "additionalProperties": text}}, "global", "lines")},
-			airuntime.Tool{Name: "propose_changes", Description: "提交已用 simulate_changes 模拟的待审变更，不发布。须先由用户确认覆盖当前全部线路的策略（get_routing 的 policy.version 非 0）。set/remove 要求目标设备 ai=true；涉及人工规则（含覆盖）须逐条提交。reason 写明时间窗、证据、策略依据及局限，risk 写明风险。", InputSchema: object(schema{"changes": changes, "title": text, "reason": text, "risk": text}, "changes", "title", "reason", "risk")})
+			airuntime.Tool{Name: "propose_changes", Description: "提交已用 simulate_changes 模拟的待审变更，不发布。须先由用户确认覆盖当前全部线路的策略（get_routing 的 policy.version 非 0）。set/remove 要求目标设备 ai=true；动态规则和涉及人工规则的变更（含覆盖）须逐条提交。reason 写明时间窗、证据、策略依据及局限，risk 写明风险。", InputSchema: object(schema{"changes": changes, "title": text, "reason": text, "risk": text}, "changes", "title", "reason", "risk")})
 	}
 	return tools
 }
@@ -61,6 +69,66 @@ func toolInput(raw json.RawMessage, v any) error {
 	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
 		return errTool
 	}
+	return nil
+}
+
+func hasDynamic(changes []routing.Change) bool {
+	return slices.ContainsFunc(changes, func(c routing.Change) bool { return c.Match != "" || c.Pattern != "" })
+}
+
+type changeInput struct {
+	Title   string           `json:"title"`
+	Reason  string           `json:"reason"`
+	Risk    string           `json:"risk"`
+	Changes []routing.Change `json:"changes"`
+}
+
+func (in *changeInput) decode(args json.RawMessage, propose bool) error {
+	// Omission means exact match. Never let null, empty or misspelled
+	// match/pattern fields silently turn an operation into an exact one.
+	var emptyField bool
+	stringsOnly := jsonv2.UnmarshalFromFunc(func(d *jsontext.Decoder, s *string) error {
+		token, err := d.ReadToken()
+		if err != nil || token.Kind() != '"' {
+			return errTool
+		}
+		*s = token.String()
+		if *s == "" {
+			switch d.StackPointer().LastToken() {
+			case "match", "pattern", "title", "reason", "risk":
+				return errTool
+			}
+			emptyField = true // older exact changes may include unused empty fields
+		}
+		return nil
+	})
+	if len(args) > 64<<10 || jsonv2.Unmarshal(args, in, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(stringsOnly)) != nil ||
+		len(in.Changes) == 0 || len(in.Changes) > 32 || emptyField && hasDynamic(in.Changes) {
+		return aitrace.New("params")
+	}
+	if propose {
+		if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
+			return aitrace.New("params")
+		}
+	} else if in.Title != "" || in.Reason != "" || in.Risk != "" {
+		return aitrace.New("params")
+	}
+	return nil
+}
+
+func (in *changeInput) normalizeDynamic() error {
+	if !hasDynamic(in.Changes) {
+		return nil
+	}
+	if len(in.Changes) != 1 {
+		return aitrace.New("dynamic_batch")
+	}
+	c := &in.Changes[0]
+	pattern, err := routing.ParsePattern(*c)
+	if err != nil || (c.Action != "set" && c.Action != "remove") {
+		return aitrace.New("dynamic_pattern")
+	}
+	c.Domain, c.Match, c.Pattern = pattern.Domain, pattern.Match, pattern.Pattern
 	return nil
 }
 
@@ -195,23 +263,19 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		}
 		return schema{"pending": true}, s.ai.Suggest(a, p)
 	case "simulate_changes", "propose_changes":
-		var in struct {
-			Title, Reason, Risk string
-			Changes             []routing.Change
+		propose := name == "propose_changes"
+		if propose && !a.Write {
+			return nil, aitrace.New("permission")
 		}
-		if toolInput(args, &in) != nil || len(in.Changes) == 0 || len(in.Changes) > 32 {
-			return nil, aitrace.New("params")
+		var in changeInput
+		if err := in.decode(args, propose); err != nil {
+			return nil, err
 		}
-		if name == "propose_changes" {
-			if !a.Write {
-				return nil, aitrace.New("permission")
-			}
-			if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
-				return nil, aitrace.New("params")
-			}
-		}
-		if name == "propose_changes" && (policy.Version == 0 || policyCovers(cfg, policy) != nil) {
+		if propose && (policy.Version == 0 || policyCovers(cfg, policy) != nil) {
 			return nil, aitrace.New("policy")
+		}
+		if err := in.normalizeDynamic(); err != nil {
+			return nil, err
 		}
 		fp, err := s.Store.InputsFingerprint()
 		if err != nil {
@@ -225,9 +289,12 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			case routing.ErrManualBatch:
 				return nil, aitrace.New("manual")
 			}
+			if hasDynamic(in.Changes) {
+				return nil, aitrace.New("dynamic_unavailable")
+			}
 			return nil, err
 		}
-		if name == "simulate_changes" {
+		if !propose {
 			if s.StatsDB != nil && len(scope.Instances) > 0 {
 				from := now.Truncate(time.Minute).Add(-time.Duration(scope.Days) * 24 * time.Hour)
 				if err := s.ai.NoteEvidence(a, from); err != nil {

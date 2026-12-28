@@ -68,6 +68,12 @@ func invoke(ctx context.Context, call Call, name string, args json.RawMessage) (
 		code = "AI_LAYER_DISABLED"
 	case aitrace.New("manual"):
 		code = "MANUAL_CHANGE_REQUIRES_SINGLE"
+	case aitrace.New("dynamic_pattern"):
+		code = "INVALID_DYNAMIC_PATTERN"
+	case aitrace.New("dynamic_batch"):
+		code = "DYNAMIC_CHANGE_REQUIRES_SINGLE"
+	case aitrace.New("dynamic_unavailable"):
+		code = "DYNAMIC_CHANGE_UNAVAILABLE"
 	case nil, aitrace.New("tool"):
 		return "", errors.New("工具调用失败")
 	default:
