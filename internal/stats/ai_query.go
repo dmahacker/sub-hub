@@ -4,22 +4,21 @@ import (
 	"cmp"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 )
 
-// Key aliases for low-entropy labels (especially LAN addresses) are stable
-// for this process. A caller cannot test guessed raw addresses via filters.
-var aiAliasKey = []byte(rand.Text())
 var aiSafeName = regexp.MustCompile(`^[\pL\pN_-]{1,40}$`)
 var aiSafeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
-func aiLabel(dim, raw string) string {
+// A caller can reuse aliases after restart but cannot test guessed raw
+// addresses via filters. The signing key never leaves the traffic store.
+func (db *DB) aiLabel(dim, raw string) string {
 	if raw == "" || raw == DBNotApplicable || raw == queryOwn {
 		return raw
 	}
@@ -47,27 +46,32 @@ func aiLabel(dim, raw string) string {
 			}
 		}
 	}
-	mac := hmac.New(sha256.New, aiAliasKey)
+	mac := hmac.New(sha256.New, db.aiAliasKey)
 	mac.Write([]byte(dim + "\x00" + raw))
 	return dim + ":" + hex.EncodeToString(mac.Sum(nil)[:12])
 }
 
 type aiQueryRow struct {
-	Instance string `json:"instance"`
+	Instance string    `json:"instance"`
+	From     time.Time `json:"from,omitzero"`
+	To       time.Time `json:"to,omitzero"`
 	QueryRow
 }
 
 type aiQueryResult struct {
-	From      time.Time     `json:"from"`
-	To        time.Time     `json:"to"`
-	Coverage  QueryCoverage `json:"coverage"`
-	Rows      []aiQueryRow  `json:"rows"`
-	TotalRows int           `json:"totalRows"`
-	Truncated bool          `json:"truncated"`
+	From        time.Time     `json:"from"`
+	To          time.Time     `json:"to"`
+	Granularity string        `json:"granularity,omitempty"`
+	Coverage    QueryCoverage `json:"coverage"`
+	Rows        []aiQueryRow  `json:"rows"`
+	TotalRows   int           `json:"totalRows"`
+	Truncated   bool          `json:"truncated"`
 }
 
 func aiColumn(dim string) string {
 	switch dim {
+	case "time":
+		return "b.minute"
 	case "device":
 		return queryColumns["config"]
 	case "instance", "config", "domain", "rule", "line", "category", "outbound", "sourceIP", "provider", "node":
@@ -118,13 +122,18 @@ func (db *DB) AIQuery(ctx context.Context, scope AIScope, now time.Time, q Query
 		// drilldown to the public keys, never their private backing values.
 		columns := []string{"b.instance_id", "l.outbound"}
 		var group aiQueryRow
+		var minute int64
 		var outbound string
 		var amount QueryAmount
 		values := make([]string, len(dims))
 		dest := []any{&group.Instance, &outbound}
 		for i, dim := range dims {
 			columns = append(columns, aiColumn(dim))
-			dest = append(dest, &values[i])
+			if dim == "time" {
+				dest = append(dest, &minute)
+			} else {
+				dest = append(dest, &values[i])
+			}
 		}
 		dest = append(dest, &amount.Upload, &amount.Download)
 		fields := strings.Join(columns, ",")
@@ -140,10 +149,22 @@ func (db *DB) AIQuery(ctx context.Context, scope AIScope, now time.Time, q Query
 			}
 			for i, dim := range dims {
 				raw := values[i]
-				if dim == "device" {
-					raw = a.owners[raw]
+				if dim == "time" {
+					// Use the same clipped calendar intervals as coverage. They
+					// partition the SQL window even across repeated local hours.
+					idx := sort.Search(len(r.Series), func(j int) bool { return r.Series[j].To.Unix() > minute })
+					p := r.Series[idx]
+					raw = p.From.Format(time.RFC3339) + "/" + p.To.Format(time.RFC3339)
+					if i == 0 {
+						group.From, group.To = p.From, p.To
+					}
+				} else {
+					if dim == "device" {
+						raw = a.owners[raw]
+					}
+					raw = db.aiLabel(dim, raw)
 				}
-				key, label := queryKey(dim, aiLabel(dim, raw))
+				key, label := queryKey(dim, raw)
 				if keys := q.Filters[dim]; len(keys) > 0 && !slices.Contains(keys, key) {
 					continue traffic
 				}
@@ -163,6 +184,9 @@ func (db *DB) AIQuery(ctx context.Context, scope AIScope, now time.Time, q Query
 		return nil, err
 	}
 	result := aiQueryResult{From: r.From, To: r.To, Coverage: r.Coverage, Rows: []aiQueryRow{}, TotalRows: len(groups)}
+	if q.GroupBy == "time" {
+		result.Granularity = r.Granularity
+	}
 	if q.Offset >= len(groups) {
 		return result, nil
 	}
@@ -172,6 +196,9 @@ func (db *DB) AIQuery(ctx context.Context, scope AIScope, now time.Time, q Query
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b aiQueryRow) int {
+		if q.GroupBy == "time" {
+			return cmp.Or(a.From.Compare(b.From), cmp.Compare(a.Instance, b.Instance))
+		}
 		ta := uint64(a.Upload) + uint64(a.Download)
 		tb := uint64(b.Upload) + uint64(b.Download)
 		return cmp.Or(cmp.Compare(tb, ta), cmp.Compare(a.Instance, b.Instance), cmp.Compare(a.Key, b.Key))
