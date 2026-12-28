@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -145,7 +146,7 @@ func snapshotOrigins(tx *sql.Tx, v, base int64, at time.Time, m PublishMeta, cfg
 	for _, r := range catalog(cfg, prior) {
 		o := r.RuleOrigin
 		prev := prior[r.Section]
-		if prev.Line != r.Line && m.ProposalID != "" && (!missingParent || r.in(accepted)) {
+		if prev.Line != r.Line && m.ProposalID != "" && (!missingParent || slices.ContainsFunc(accepted, r.matches)) {
 			o.Version, o.At, o.ProposalID = v, &at, m.ProposalID
 			if strings.HasPrefix(m.Source, "mcp:") {
 				o.Source = "MCP"
@@ -161,15 +162,6 @@ func snapshotOrigins(tx *sql.Tx, v, base int64, at time.Time, m PublishMeta, cfg
 
 func (r PublishedRule) matches(c routing.Change) bool {
 	return c.Action == "set" && strings.EqualFold(c.Domain, r.Domain) && c.Match == r.Match && c.Pattern == r.Pattern && c.Line == r.Line
-}
-
-func (r PublishedRule) in(changes []routing.Change) bool {
-	for _, c := range changes {
-		if r.matches(c) {
-			return true
-		}
-	}
-	return false
 }
 
 // Legacy databases may predate assistant storage. Only the accepted subset
