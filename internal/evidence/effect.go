@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"subhub/internal/routing"
 	"subhub/internal/stats"
 	"subhub/internal/store"
 )
@@ -30,6 +31,16 @@ type effectRow struct {
 // Effect compares actual origin paths for the two adjacent publications. A
 // subscription request or a connection surviving a version change isn't proof.
 func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, version int64, domains []string) (any, error) {
+	return effect(ctx, db, st, scope, now, version, sampleFilter{domains: domains})
+}
+
+// EffectForPattern follows observed hosts across both windows, including
+// matching hosts first seen after the change was published.
+func EffectForPattern(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, version int64, pattern routing.Pattern) (any, error) {
+	return effect(ctx, db, st, scope, now, version, sampleFilter{pattern: &pattern})
+}
+
+func effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, version int64, filter sampleFilter) (any, error) {
 	history, err := st.History()
 	if err != nil {
 		return nil, err
@@ -51,17 +62,23 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 	if err != nil {
 		return nil, err
 	}
-	targets := effectTargets(before, after, scope.Devices, domains)
+	var targets map[string][]string
+	if filter.pattern != nil {
+		targets, _, _ = changedTargets(before, after, scope.Devices)
+	} else {
+		targets = effectTargets(before, after, scope.Devices, filter.domains)
+		hosts := map[string]bool{}
+		for _, names := range targets {
+			for _, name := range names {
+				hosts[name] = true
+			}
+		}
+		filter.domains = slices.Sorted(maps.Keys(hosts))
+	}
 	devices := slices.Sorted(maps.Keys(targets))
 	outputs, err := deliveries(st, devices)
 	if err != nil {
 		return nil, err
-	}
-	hosts := map[string]bool{}
-	for _, names := range targets {
-		for _, name := range names {
-			hosts[name] = true
-		}
 	}
 	var result effectReport
 	var summary strings.Builder
@@ -69,18 +86,20 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 	observed := map[string]bool{}
 	first := now.Truncate(time.Minute).Add(-time.Duration(scope.Days) * 24 * time.Hour)
 	pre, post, ok := comparisonWindows(v.At, parent.At, next, first, now)
-	if ok && len(hosts) > 0 && canSample(db, scope) {
-		scope.Devices, scope.AllTraffic = devices, false
-		names := slices.Sorted(maps.Keys(hosts))
-		a, err := readSamples(ctx, db, st, scope, pre, names)
+	scope.Devices, scope.AllTraffic = devices, false
+	if ok && (filter.pattern != nil || len(filter.domains) > 0) && canSample(db, scope) {
+		a, err := readSamples(ctx, db, st, scope, pre, filter)
 		if err != nil {
 			return nil, err
 		}
-		b, err := readSamples(ctx, db, st, scope, post, names)
+		b, err := readSamples(ctx, db, st, scope, post, filter)
 		if err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(&summary, "；前后各 %d 分钟：前 %s；后 %s", int(pre.to.Sub(pre.from).Minutes()), coverage(a.AISampleResult), coverage(b.AISampleResult))
+		if filter.pattern != nil {
+			addObservedTargets(targets, a, b)
+		}
 		beforePaths, err := verifiedPaths(a, targets, lineIDs(db, before), parent, v.At)
 		if err != nil {
 			return nil, err
@@ -94,6 +113,11 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 		}
 		if !a.Truncated && !b.Truncated {
 			result.Rows = compare(beforePaths, afterPaths)
+			if filter.pattern != nil {
+				if n := postOnlyDomains(beforePaths, afterPaths); n > 0 {
+					fmt.Fprintf(&summary, "；仅发布后核验到 %d 个域名，无法作前后比较", n)
+				}
+			}
 		}
 	}
 	for _, id := range devices {
@@ -115,11 +139,23 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 
 type path struct{ instance, device, domain string }
 
+func postOnlyDomains(before, after map[path]map[string]int64) int {
+	hosts := make(map[string]bool)
+	for p := range after {
+		hosts[p.domain] = true
+	}
+	for p := range before {
+		delete(hosts, p.domain)
+	}
+	return len(hosts)
+}
+
 func verifiedPaths(s samples, targets map[string][]string, ids map[string]string, v store.Version, next time.Time) (map[path]map[string]int64, error) {
 	paths := map[path]map[string]int64{}
 	for _, row := range s.Rows {
 		line := ids[row.Line]
-		if line == "" || !slices.Contains(targets[row.Device], row.Domain) || !s.matches(row, v, next) {
+		_, targeted := slices.BinarySearch(targets[row.Device], row.Domain)
+		if line == "" || !targeted || !s.matches(row, v, next) {
 			continue
 		}
 		p := path{row.Instance, row.Device, row.Domain}

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"subhub/internal/identity"
 	"subhub/internal/model"
+	"subhub/internal/routing"
 	"subhub/internal/stats"
 	"subhub/internal/store"
 )
@@ -34,9 +36,14 @@ type samples struct {
 	versions map[origin]int64
 }
 
+type sampleFilter struct {
+	domains []string
+	pattern *routing.Pattern
+}
+
 // Reuse the same marker lookup that authorized each origin. Do not re-read a
 // potentially replaced output, or retain the full node and rule snapshots.
-func readSamples(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, w window, domains []string) (samples, error) {
+func readSamples(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, w window, filter sampleFilter) (samples, error) {
 	lookup := scope.Lookup
 	markers := map[string]marker{}
 	scope.Lookup = func(id string) (identity.Output, error) {
@@ -46,7 +53,17 @@ func readSamples(ctx context.Context, db *stats.DB, st *store.Store, scope stats
 		}
 		return o, err
 	}
-	r, err := db.AISamples(ctx, scope, w.from, w.to, domains)
+	var r stats.AISampleResult
+	var err error
+	if p := filter.pattern; p != nil {
+		r, err = db.AISamplesUnderDomain(ctx, scope, w.from, w.to, p.Domain)
+		// Missing hosts are unknown bytes, never evidence of a pattern hit.
+		r.Rows = slices.DeleteFunc(r.Rows, func(row stats.AISample) bool {
+			return row.Domain != "" && !p.Matches(row.Domain)
+		})
+	} else {
+		r, err = db.AISamples(ctx, scope, w.from, w.to, filter.domains)
+	}
 	if err != nil {
 		return samples{}, err
 	}

@@ -2,11 +2,13 @@ package evidence
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"subhub/internal/identity"
+	"subhub/internal/routing"
 	"subhub/internal/stats"
 	"subhub/internal/store"
 )
@@ -223,5 +225,98 @@ func TestPreviewAndEffectLineAliases(t *testing.T) {
 	got := f.effect(t, f.db, f.scope(), "one.example")
 	if len(got.Rows) != 3 || got.Rows[0].Line != "direct" || got.Rows[0].After != 11 || got.Rows[1].Line != "fast" || got.Rows[1].After != 7 {
 		t.Fatalf("aliased effect = %+v", got)
+	}
+}
+
+func dynamicPublication(t *testing.T, f *fixture) routing.Pattern {
+	t.Helper()
+	before, after, result := dynamicSimulation(t, false)
+	f.at = f.at.Add(5 * time.Minute)
+	f.previous = f.publish(t, f.at.Add(-4*time.Minute), "parent", before)
+	f.current = f.publish(t, f.at, "child", after)
+	pattern, ok := result.DynamicPattern()
+	if !ok {
+		t.Fatal("missing dynamic pattern")
+	}
+	return pattern
+}
+
+func TestDynamicEffect(t *testing.T) {
+	f := setup(t, 2)
+	pattern := dynamicPublication(t, f)
+	before, after := f.at.Add(-time.Minute), f.at.Add(time.Minute)
+	for i := range f.instances {
+		f.commit(t, i,
+			sample(f.previous, before, "r2.example.org", "Slow", 5),
+			sample(f.current, after, "r2.example.org", "direct", 7),
+			sample(f.previous, after, "r2.example.org", "Slow", 11),
+			sample(f.current, after, "r9.example.org", "direct", 13),
+			sample(f.previous, before, "r8.example.org", "Slow", 17),
+			sample(f.previous, after, "r8.example.org", "Slow", 19),
+			sample(f.current, after, "r6.example.org", "", 23),
+			sample(f.previous, before, "example.org", "Slow", 29),
+			sample(f.current, after, "example.org", "direct", 31),
+			sample(f.previous, before, "other.example.org", "Slow", 37),
+			sample(f.current, after, "other.example.org", "direct", 41),
+		)
+	}
+	effect := func(db *stats.DB, scope stats.AIScope) effectReport {
+		t.Helper()
+		got, err := EffectForPattern(t.Context(), db, f.st, scope, f.now, f.version, pattern)
+		check(t, err)
+		return got.(effectReport)
+	}
+	s := f.scope()
+	s.Devices = append(s.Devices, "other")
+	got := effect(f.db, s)
+	if len(got.Rows) != 4 || !strings.Contains(got.Summary, "已生成") || !strings.Contains(got.Summary, "已观测") || !strings.Contains(got.Summary, "仅发布后核验到 1 个域名") || strings.Contains(got.Summary, "other") {
+		t.Fatalf("wrong scope or new host attribution: %+v", got)
+	}
+	for _, row := range got.Rows {
+		if row.Domain != "r2.example.org" || row.Device != "d" || !(row.Line == "slow" && row.Before == 5 && row.After == 0 || row.Line == "direct" && row.Before == 0 && row.After == 7) {
+			t.Fatalf("compared unverified or nonmatching traffic: %+v", row)
+		}
+	}
+	if got := effect(nil, s); len(got.Rows) != 0 || !strings.Contains(got.Summary, "已生成") || !strings.Contains(got.Summary, "待观察") || strings.Contains(got.Summary, "已观测") {
+		t.Fatalf("no collector: %+v", got)
+	}
+	s.Devices = []string{"other"}
+	s.AllTraffic = true
+	if got := effect(f.db, s); len(got.Rows) != 0 || strings.Contains(got.Summary, "已生成") || strings.Contains(got.Summary, "已观测") {
+		t.Fatalf("unaffected device: %+v", got)
+	}
+}
+
+func TestDynamicEffectOnlyNewHost(t *testing.T) {
+	f := setup(t, 1)
+	pattern := dynamicPublication(t, f)
+	f.commit(t, 0, sample(f.current, f.at.Add(time.Minute), "r9.example.org", "direct", 17))
+	got, err := EffectForPattern(t.Context(), f.db, f.st, f.scope(), f.now, f.version, pattern)
+	check(t, err)
+	r := got.(effectReport)
+	if len(r.Rows) != 0 || !strings.Contains(r.Summary, "已观测") || !strings.Contains(r.Summary, "待观察") {
+		t.Fatalf("new observation isn't a comparison: %+v", r)
+	}
+}
+
+func TestDynamicPreviewAndEffectTruncation(t *testing.T) {
+	f := setup(t, 1)
+	pattern := dynamicPublication(t, f)
+	_, _, result := dynamicSimulation(t, false)
+	rows := []stats.BucketRow{sample(f.previous, f.at.Add(-time.Minute), "r2.example.org", "Slow", 7)}
+	for i := range 1001 {
+		rows = append(rows, sample(f.current, f.at.Add(time.Minute), fmt.Sprintf("r%d.example.org", i), "direct", 9))
+	}
+	f.commit(t, 0, rows...)
+	preview, err := Preview(t.Context(), f.db, f.st, f.scope(), f.now, result)
+	check(t, err)
+	if !preview.Truncated || !strings.Contains(preview.Coverage, "截断") || len(preview.Routes) != 1000 {
+		t.Fatalf("truncated=%v coverage=%s routes=%d", preview.Truncated, preview.Coverage, len(preview.Routes))
+	}
+	got, err := EffectForPattern(t.Context(), f.db, f.st, f.scope(), f.now, f.version, pattern)
+	check(t, err)
+	r := got.(effectReport)
+	if len(r.Rows) != 0 || !strings.Contains(r.Summary, "截断") || strings.Contains(r.Summary, "仅发布后核验到") {
+		t.Fatalf("compared partial samples: %+v", r)
 	}
 }

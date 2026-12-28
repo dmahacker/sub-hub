@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"subhub/internal/identity"
+	"subhub/internal/model"
 	"subhub/internal/routing"
+	"subhub/internal/rules"
 	"subhub/internal/stats"
+	"subhub/internal/store"
 )
 
 func (f *fixture) scope() stats.AIScope {
@@ -48,6 +52,9 @@ func TestPreview(t *testing.T) {
 	}
 	encoded, err := json.Marshal(report)
 	check(t, err)
+	if strings.Contains(string(encoded), `"matchedDomains"`) {
+		t.Fatalf("static exact routes aren't observed hosts: %s", encoded)
+	}
 	if !strings.Contains(report.Coverage, "%") || strings.Contains(string(encoded), "secret") || !strings.Contains(strings.Join(report.Warnings, " "), "观测") {
 		t.Fatalf("coverage/paths = %s", encoded)
 	}
@@ -146,5 +153,167 @@ func TestPreviewUnattributedAndDuplicates(t *testing.T) {
 		if len(got.Routes) != 2 || got.Routes[0].Bytes != 7 || got.UnknownBytes != want {
 			t.Fatalf("all=%t: %+v", all, got)
 		}
+	}
+}
+
+func dynamicSimulation(t *testing.T, uncertain bool) (model.Config, model.Config, routing.Result) {
+	t.Helper()
+	local := model.Overlay{
+		Categories: []model.CategoryOp{{Op: "add", Name: "downloads", Target: &model.Target{Kind: "line", Line: "slow"}}},
+		Sections:   []model.SectionOp{{Op: "add", ID: "early", Category: "downloads", Rules: []string{"DOMAIN,r1.example.org"}}},
+	}
+	if uncertain {
+		local.Sections[0].Rules = append(local.Sections[0].Rules, "DOMAIN-REGEX,^secret$")
+	}
+	local.Sections = append(local.Sections, model.SectionOp{Op: "add", ID: "anchor", Category: "downloads", Rules: []string{"DOMAIN-SUFFIX,example.org"}})
+	cfg := model.Config{
+		DefaultLine: "fast", Lines: localConfig("slow", false).Lines,
+		Layers: []model.Layer{
+			{ID: "local", Overlay: local},
+			{ID: "override", Overlay: model.Overlay{
+				Categories: []model.CategoryOp{{Op: "set", Name: "downloads", Target: &model.Target{Kind: "line", Line: "fast"}}},
+			}},
+			{ID: routing.LayerID},
+		},
+		Devices: []model.Device{
+			{ID: "d", Format: "mihomo", Layers: []string{"local", routing.LayerID}},
+			{ID: "second", Format: "mihomo", Layers: []string{"local", "override", routing.LayerID}},
+			{ID: "other", Format: "mihomo", Layers: []string{"local"}},
+		},
+	}
+	resolve := func(cfg model.Config, enabled []string) (rules.Resolved, error) {
+		in := rules.Input{Lines: cfg.Lines, DefaultLine: cfg.DefaultLine, Base: rules.INI{Final: "rest", Defaults: map[string]model.Target{"rest": {Kind: "default"}}}}
+		for _, l := range cfg.Layers {
+			if slices.Contains(enabled, l.ID) {
+				in.Layers = append(in.Layers, rules.Layer{ID: l.ID, Overlay: l.Overlay})
+			}
+		}
+		return rules.Resolve(in), nil
+	}
+	change := routing.Change{Action: "set", Match: "regex", Domain: "Example.org", Pattern: `r[0-9]+`, Line: "direct"}
+	next, result, err := routing.Preview(cfg, []string{"d", "second"}, []routing.Change{change}, resolve)
+	check(t, err)
+	return cfg, next, result
+}
+
+func TestDynamicPreview(t *testing.T) {
+	f := setup(t, 2)
+	_, _, result := dynamicSimulation(t, false)
+	preview := func(db *stats.DB, scope stats.AIScope, result routing.Result, want int) Report {
+		t.Helper()
+		got, err := Preview(t.Context(), db, f.st, scope, f.now, result)
+		check(t, err)
+		encoded, err := json.Marshal(got)
+		check(t, err)
+		var wire struct {
+			MatchedDomains *int               `json:"matchedDomains"`
+			Conflicts      []routing.Conflict `json:"conflicts"`
+		}
+		check(t, json.Unmarshal(encoded, &wire))
+		if wire.MatchedDomains == nil || *wire.MatchedDomains != want || !slices.Equal(got.Diff, result.Diff) || !got.Manual {
+			t.Fatalf("wrong matched host count or static diff: %s", encoded)
+		}
+		if len(wire.Conflicts) == 0 || !slices.Equal(wire.Conflicts, result.Conflicts) || strings.Contains(string(encoded), "secret") {
+			t.Fatalf("missing or unsafe dynamic evidence: %s", encoded)
+		}
+		for _, c := range wire.Conflicts {
+			if !slices.Contains(got.Warnings, c.Detail) {
+				t.Fatalf("conflict missing original warning: %+v", c)
+			}
+		}
+		return got
+	}
+	for _, db := range []*stats.DB{nil, f.db} {
+		if got := preview(db, f.scope(), result, 0); len(got.Routes) != 0 || len(got.Diff) == 0 {
+			t.Fatalf("invented traffic for a static change: %+v", got)
+		}
+	}
+	at := f.at.Add(time.Minute)
+	gap := sample(f.current, at, "r4.example.org", "Slow", 29)
+	gap.Origin = stats.Segment{}
+	unrelated := gap
+	unrelated.Domain = "miss.example.org"
+	f.commit(t, 0,
+		sample(f.current, at, "r1.example.org", "Slow", 5),
+		sample(f.current, at, "r2.example.org", "Slow", 7),
+		sample(f.current, at, "r2.example.org", "", 11),
+		sample(f.previous, at, "r3.example.org", "Fast", 13),
+		sample(f.current, at, "", "Slow", 17), gap, unrelated,
+		sample(f.current, at, "example.org", "Slow", 100),
+		sample(f.current, at, "r5.notexample.org", "Slow", 100),
+		sample(f.current, at, "r6.example.org.evil", "Slow", 100),
+		sample(f.current, at, "miss.example.org", "", 100),
+	)
+	f.commit(t, 1, sample(f.current, at, "r2.example.org", "Slow", 19))
+	s := f.scope()
+	s.Instances = s.Instances[:1]
+	got := preview(f.db, s, result, 3)
+	if len(got.Routes) != 3 || got.UnknownBytes != 41 || !strings.Contains(got.Coverage, "%") || got.Truncated {
+		t.Fatalf("incorrect observed sample scope: %+v", got)
+	}
+	wantBytes := map[string]int64{"r1.example.org": 0, "r2.example.org": 7, "r3.example.org": 0}
+	for _, r := range got.Routes {
+		want, ok := result.RouteFor("d", r.Domain)
+		bytes, observed := wantBytes[r.Domain]
+		if !ok || !observed || r.Route != want || r.Instance != s.Instances[0] || r.Shadowed != (r.Domain == "r1.example.org") || r.Bytes != bytes {
+			t.Fatalf("incorrect route or estimate: %+v", r)
+		}
+		delete(wantBytes, r.Domain)
+	}
+	s.AllTraffic = true
+	if got := preview(f.db, s, result, 3); got.UnknownBytes != 70 {
+		t.Fatalf("unattributed traffic: %+v", got)
+	}
+	s.AllTraffic = false
+	_, _, uncertain := dynamicSimulation(t, true)
+	if got := preview(f.db, s, uncertain, 3); got.UnknownBytes != 48 || !slices.ContainsFunc(got.Routes, func(r Route) bool { return r.Domain == "r2.example.org" && r.Uncertain && r.Bytes == 0 }) {
+		t.Fatalf("uncertain traffic: %+v", got)
+	}
+	both := preview(f.db, f.scope(), result, 3)
+	if !reflect.DeepEqual(both, preview(f.db, f.scope(), result, 3)) {
+		t.Fatalf("unstable preview: %+v", both)
+	}
+	if len(both.Routes) != 4 || both.UnknownBytes != 0 || !slices.ContainsFunc(both.Routes, func(r Route) bool {
+		return r.Instance == f.instances[1].ID && r.Domain == "r2.example.org" && r.Bytes == 19
+	}) {
+		t.Fatalf("combined instances: %+v", both)
+	}
+	s.Devices = []string{"other"}
+	if got := preview(f.db, s, result, 0); len(got.Routes) != 0 || got.UnknownBytes != 0 {
+		t.Fatalf("outside grant: %+v", got)
+	}
+	s = f.scope()
+	s.BeforeRead = func(time.Time) error { return stats.ErrInvalidQuery }
+	if _, err := Preview(t.Context(), f.db, f.st, s, f.now, result); err != stats.ErrInvalidQuery {
+		t.Fatalf("masked sampling failure: %v", err)
+	}
+}
+
+func TestDynamicPreviewObservedDevicePairs(t *testing.T) {
+	f := setup(t, 1)
+	_, _, result := dynamicSimulation(t, false)
+	second := f.current
+	second.ID, second.Config = "second-marker", "second-marker"
+	check(t, f.st.SaveOutput(store.Output{Device: "second", ConfigVersion: f.version, Content: []byte("second"), At: second.GeneratedAt}, identity.Output{Device: "second", ID: second.Config, ContentKey: second.Config}))
+	at := f.at.Add(time.Minute)
+	f.commit(t, 0,
+		sample(f.current, at, "r2.example.org", "Slow", 5),
+		sample(second, at, "r2.example.org", "Fast", 7),
+		sample(second, at, "r3.example.org", "Fast", 11),
+	)
+	s := f.scope()
+	s.Devices = append(s.Devices, "second")
+	got, err := Preview(t.Context(), f.db, f.st, s, f.now, result)
+	check(t, err)
+	if got.MatchedDomains == nil || *got.MatchedDomains != 2 || len(got.Routes) != 3 || got.UnknownBytes != 0 {
+		t.Fatalf("wrong device/host scope: %+v", got)
+	}
+	want := map[target]int64{{"d", "r2.example.org"}: 5, {"second", "r2.example.org"}: 7, {"second", "r3.example.org"}: 11}
+	for _, route := range got.Routes {
+		key := target{route.Device, route.Domain}
+		if b, ok := want[key]; !ok || b != route.Bytes || route.After != "direct" {
+			t.Fatalf("wrong device attribution: %+v", route)
+		}
+		delete(want, key)
 	}
 }

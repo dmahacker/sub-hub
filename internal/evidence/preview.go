@@ -13,14 +13,16 @@ import (
 )
 
 type Report struct {
-	Manual       bool     `json:"manual"`
-	Devices      []string `json:"devices"`
-	Diff         []string `json:"diff"`
-	Routes       []Route  `json:"routes"`
-	UnknownBytes int64    `json:"unknownBytes"`
-	Truncated    bool     `json:"truncated"`
-	Coverage     string   `json:"coverage"`
-	Warnings     []string `json:"warnings"`
+	Manual         bool               `json:"manual"`
+	Devices        []string           `json:"devices"`
+	Diff           []string           `json:"diff"`
+	Routes         []Route            `json:"routes"`
+	MatchedDomains *int               `json:"matchedDomains,omitempty"`
+	Conflicts      []routing.Conflict `json:"conflicts,omitempty"`
+	UnknownBytes   int64              `json:"unknownBytes"`
+	Truncated      bool               `json:"truncated"`
+	Coverage       string             `json:"coverage"`
+	Warnings       []string           `json:"warnings"`
 }
 
 type Route struct {
@@ -34,19 +36,34 @@ type target struct{ device, domain string }
 // Preview keeps simulated destinations distinct from verified historical paths.
 // A row can contribute to at most one estimate or one unknown bucket.
 func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, result routing.Result) (Report, error) {
-	r := Report{Manual: result.Manual, Devices: result.Devices, Diff: result.Diff, Warnings: slices.Clone(result.Warnings), Coverage: "仅静态模拟，无可用统计"}
-	index := map[target]int{}
-	domains := map[string]bool{}
-	for _, route := range result.Routes {
-		key := target{route.Device, route.Domain}
-		if _, exists := index[key]; exists {
-			continue
-		}
-		index[key] = len(r.Routes)
-		domains[route.Domain] = true
-		r.Routes = append(r.Routes, Route{Route: route})
+	r := Report{
+		Manual: result.Manual, Devices: result.Devices, Diff: result.Diff,
+		Warnings: slices.Clone(result.Warnings), Conflicts: result.Conflicts, Coverage: "仅静态模拟，无可用统计",
 	}
-	if !canSample(db, scope) || len(domains) == 0 {
+	pattern, dynamic := result.DynamicPattern()
+	var filter sampleFilter
+	index := map[target]int{}
+	if dynamic {
+		filter.pattern = &pattern
+		r.MatchedDomains = new(int)
+		r.Routes = []Route{}
+	} else {
+		domains := map[string]bool{}
+		for _, route := range result.Routes {
+			key := target{route.Device, route.Domain}
+			if _, exists := index[key]; exists {
+				continue
+			}
+			index[key] = len(r.Routes)
+			domains[route.Domain] = true
+			r.Routes = append(r.Routes, Route{Route: route})
+		}
+		if len(domains) == 0 {
+			return r, nil
+		}
+		filter.domains = append(slices.Sorted(maps.Keys(domains)), "")
+	}
+	if !canSample(db, scope) {
 		return r, nil
 	}
 	cfg, version, err := st.Published()
@@ -62,14 +79,17 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 	}
 	end := now.UTC().Truncate(time.Minute)
 	w := window{end.Add(-time.Duration(scope.Days) * 24 * time.Hour), end}
-	s, err := readSamples(ctx, db, st, scope, w, append(slices.Sorted(maps.Keys(domains)), ""))
+	s, err := readSamples(ctx, db, st, scope, w, filter)
 	if err != nil {
 		return Report{}, err
 	}
 	r.Coverage, r.Truncated = coverage(s.AISampleResult), s.Truncated
+	amounts := make([]map[string]int64, len(r.Routes))
+	if dynamic {
+		amounts = r.observedRoutes(result, s.Rows, index)
+	}
 	ids := lineIDs(db, cfg)
 	unknown := map[string]int64{}
-	amounts := make([]map[string]int64, len(r.Routes))
 	for _, row := range s.Rows {
 		i, relevant := index[target{row.Device, row.Domain}]
 		if !relevant && row.Device != "" && (row.Domain != "" || !slices.Contains(result.Devices, row.Device)) {
@@ -97,14 +117,44 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 	}
 	r.withEstimates(amounts)
 	r.withUnknown(scope.Instances, unknown)
-	if len(s.Rows) == 0 {
+	if dynamic && len(r.Routes) == 0 {
+		r.Warnings = append(r.Warnings, "可用样本中未观测到匹配主机，仅静态模拟")
+	} else if len(s.Rows) == 0 {
 		r.Warnings = append(r.Warnings, "无相关流量样本，仅静态模拟")
 	}
 	r.Warnings = append(r.Warnings, "估算仅限可用样本，不代表实际节省")
 	return r, nil
 }
 
+// Keep one simulation per device and host, with an estimate for each
+// observing instance even if the route was shadowed or uncertain.
+func (r *Report) observedRoutes(result routing.Result, rows []stats.AISample, index map[target]int) []map[string]int64 {
+	hosts := map[string]bool{}
+	var amounts []map[string]int64
+	for _, row := range rows {
+		key := target{row.Device, row.Domain}
+		i, seen := index[key]
+		if !seen {
+			route, ok := result.RouteFor(row.Device, row.Domain)
+			if !ok {
+				continue
+			}
+			i = len(r.Routes)
+			index[key] = i
+			hosts[row.Domain] = true
+			r.Routes = append(r.Routes, Route{Route: route})
+			amounts = append(amounts, map[string]int64{})
+		}
+		amounts[i][row.Instance] = 0
+	}
+	*r.MatchedDomains = len(hosts)
+	return amounts
+}
+
 func (r *Report) withEstimates(amounts []map[string]int64) {
+	if len(r.Routes) == 0 {
+		return
+	}
 	static := r.Routes
 	r.Routes = nil
 	for i, route := range static {

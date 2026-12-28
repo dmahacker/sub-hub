@@ -10,10 +10,8 @@ import (
 	"subhub/internal/rules"
 )
 
-// Effect is called for an approved routing change. Explicit DOMAIN changes
-// already carry their targets. A manual retarget/move has no domain field;
-// recover just its local exact rules, not unrelated rules in the same layer.
-func effectTargets(before, after model.Config, devices, domains []string) map[string][]string {
+// Only devices in the grant using a changed local layer are affected.
+func changedTargets(before, after model.Config, devices []string) (map[string][]string, map[string]bool, map[string]bool) {
 	old := make(map[string]model.Overlay)
 	for _, layer := range before.Layers {
 		old[layer.ID] = layer.Overlay
@@ -41,6 +39,20 @@ func effectTargets(before, after model.Config, devices, domains []string) map[st
 		if !slices.Contains(devices, d.ID) || !slices.ContainsFunc(d.Layers, func(id string) bool { return changed[id] }) {
 			continue
 		}
+		targets[d.ID] = nil
+	}
+	return targets, sections, categories
+}
+
+// Explicit DOMAIN changes already carry their targets. A manual retarget/move
+// has no domain field; recover just its local exact rules, not unrelated rules
+// in the same layer.
+func effectTargets(before, after model.Config, devices, domains []string) map[string][]string {
+	targets, sections, categories := changedTargets(before, after, devices)
+	for _, d := range after.Devices {
+		if _, affected := targets[d.ID]; !affected {
+			continue
+		}
 		hosts := map[string]bool{}
 		for _, domain := range domains {
 			if domain != "" {
@@ -61,6 +73,22 @@ func effectTargets(before, after model.Config, devices, domains []string) map[st
 		targets[d.ID] = slices.Sorted(maps.Keys(hosts))
 	}
 	return targets
+}
+
+// Dynamic changes get their hostnames from the two pattern-filtered windows,
+// not from exact rules that happen to share the changed layer.
+func addObservedTargets(targets map[string][]string, before, after samples) {
+	for _, window := range []samples{before, after} {
+		for _, row := range window.Rows {
+			if _, affected := targets[row.Device]; affected && row.Domain != "" {
+				targets[row.Device] = append(targets[row.Device], row.Domain)
+			}
+		}
+	}
+	for device, hosts := range targets {
+		slices.Sort(hosts)
+		targets[device] = slices.Compact(hosts)
+	}
 }
 
 // Base and feed contents aren't available in config history. Seed just the
