@@ -1,0 +1,226 @@
+package stats
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"subhub/internal/identity"
+)
+
+func aiFixture(t *testing.T) (*DB, AIScope, string) {
+	t.Helper()
+	ctx := t.Context()
+	db := openTestDB(t, t.TempDir())
+	one := dbMust[Instance](t)(db.CreateInstance(ctx, "sensitive-name", "ws://one:1", "secret", true))
+	two := dbMust[Instance](t)(db.CreateInstance(ctx, "other", "ws://two:1", "", true))
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	boundary, end := at.Add(time.Minute), at.Add(2*time.Minute)
+	segment := func(id, state string) Segment {
+		// Both subscriptions had the same display name, equal to an authorized ID.
+		return Segment{ID: "private-session-" + id, State: state, Device: "home", Config: id, From: at, To: end}
+	}
+	old, current, other := segment("before", "old"), segment("after", "path"), segment("other", "latest")
+	rows := []BucketRow{
+		{Minute: at, Observed: other, Origin: old, Domain: "cdn.example", Line: "Premium", SourceIP: "192.168.1.9", Outbound: "proxy", Node: "n@node.example:443", Provider: "sensitive-provider", Category: "video-192.168.1.9", Rule: "SRC-IP-CIDR,192.168.1.0/24", Upload: 4, Download: 3},
+		{Minute: at, Observed: old, Origin: old, Domain: "cdn.example", Line: "Premium", SourceIP: "192.168.1.9", Outbound: "proxy", Download: 2},
+		{Minute: boundary, Observed: current, Origin: current, Domain: "cdn.example", Line: DBNotApplicable, SourceIP: "192.168.1.9", Outbound: "direct", Rule: "DOMAIN,cdn.example", Download: 15},
+		{Minute: boundary, Observed: current, Origin: old, Domain: "cdn.example", Line: "Premium", SourceIP: "192.168.1.9", Outbound: "proxy", Download: 1},
+		{Minute: boundary, Observed: current, Origin: current, Domain: "partial.example", Line: "", Outbound: "proxy", Download: 6},
+		{Minute: boundary, Observed: current, Origin: current, Line: "host.node.example:443", Outbound: "proxy", Download: 5},
+		{Minute: at, Observed: old, Origin: other, Domain: "forbidden.example", Outbound: "proxy", Download: 100},
+		{Minute: at, Observed: old, Origin: segment("expired", "old"), Domain: "expired.example", Download: 200},
+		{Minute: at, Observed: old, Origin: segment("mismatch", "path"), Domain: "mismatch.example", Download: 300},
+		{Minute: at, Observed: old, Origin: segment("unknown", "unknown"), Domain: "unknown.example", Download: 400},
+		{Minute: at, Observed: old, Domain: "gap.example", Download: 500},
+	}
+	if err := db.Commit(ctx, Batch{InstanceID: one.ID, Generation: one.Generation, Sequence: 1, Rows: rows, Coverage: []CoverageSpan{
+		{From: at.Add(15 * time.Second), To: boundary.Add(20 * time.Second)}, {From: boundary, To: boundary.Add(30 * time.Second)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Commit(ctx, Batch{InstanceID: two.ID, Generation: two.Generation, Sequence: 1, Rows: []BucketRow{
+		{Minute: at, Observed: old, Origin: old, Domain: "cdn.example", Line: "Premium", Outbound: "proxy", Download: 2000},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(id string) (identity.Output, error) {
+		switch id {
+		case "other":
+			return identity.Output{ID: id, Device: "office"}, nil
+		case "expired":
+			return identity.Output{}, errors.New("secret lookup error")
+		case "mismatch":
+			return identity.Output{ID: "before", Device: "home"}, nil
+		}
+		return identity.Output{ID: id, Device: "home", DeviceName: "sensitive-name"}, nil
+	}
+	return db, AIScope{Instances: []string{one.ID}, Devices: []string{"home"}, Days: 1, Now: end, Lookup: lookup}, two.ID
+}
+
+func TestAISamplesOriginAndWindows(t *testing.T) {
+	db, scope, second := aiFixture(t)
+	end := scope.Now
+	start, mid := end.Add(-2*time.Minute), end.Add(-time.Minute)
+	samples := func(from, to time.Time, domains ...string) AISampleResult {
+		return dbMust[AISampleResult](t)(db.AISamples(t.Context(), scope, from, to, domains))
+	}
+	before := samples(start, mid, "CDN.Example.", "cdn.example")
+	if len(before.Rows) != 1 || before.Truncated || before.Coverage.CoveredSeconds != 45 || before.Coverage.ExpectedSeconds != 60 || before.Coverage.Unknown != (QueryAmount{}) {
+		t.Fatalf("before: %+v", before)
+	}
+	a := before.Rows[0]
+	if a.Instance != scope.Instances[0] || a.Device != "home" || a.Domain != "cdn.example" || a.Line != "Premium" || a.Config != "before" || a.Bytes != 9 || !a.Verified {
+		t.Fatal(a)
+	}
+	after := samples(mid, end, "cdn.example")
+	if len(after.Rows) != 2 || after.Coverage.CoveredSeconds != 30 || after.Rows[0].Bytes != 15 || after.Rows[0].Config != "after" || after.Rows[0].Line != "direct" || !after.Rows[0].Verified || after.Rows[1].Config != "before" || after.Rows[1].Bytes != 1 {
+		t.Fatalf("after, including continuing connection: %+v", after)
+	}
+	all := samples(start, end)
+	if got := samples(start, end, "cdn.example", ""); len(got.Rows) != 3 || got.Rows[2].Domain != "" || got.Rows[2].Verified || got.Rows[2].Bytes != 5 {
+		t.Fatalf("target and missing-domain rows: %+v", got)
+	}
+	if len(all.Rows) != 4 || all.Rows[2].Verified || all.Rows[3].Verified || all.Rows[3].Domain != "" || strings.Contains(all.Rows[3].Line, "node.example") || all.Coverage.Unknown != (QueryAmount{}) {
+		t.Fatalf("scoped: %+v", all)
+	}
+	scope.Instances = append(scope.Instances, second)
+	if got := samples(start, end, "cdn.example"); len(got.Rows) != 3 || got.Rows[0].Instance != second || got.Rows[0].Bytes != 2000 || got.Coverage.ExpectedSeconds != 240 {
+		t.Fatalf("cascades: %+v", got)
+	}
+	scope.Devices = []string{"office"}
+	if got := samples(start, end); len(got.Rows) != 1 || got.Rows[0].Device != "office" || got.Rows[0].Bytes != 100 {
+		t.Fatalf("wrong owner: %+v", got)
+	}
+	scope.AllTraffic, scope.Devices = true, nil
+	got := samples(start, end)
+	if len(got.Rows) != 10 || got.Rows[1].Verified || got.Rows[1].Device != "" || got.Coverage.Unknown.Download != 1400 {
+		t.Fatalf("whole instance: %+v", got)
+	}
+}
+
+func TestAIQuerySafeDrilldown(t *testing.T) {
+	db, scope, second := aiFixture(t)
+	run := func(q Query) aiQueryResult {
+		t.Helper()
+		response := dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q))
+		data := string(dbMust[[]byte](t)(json.Marshal(response)))
+		for _, sensitive := range []string{"secret", "192.168", "sensitive", "private-session", "node.example", "forbidden", "expired", "gap.example", "mismatch", "unknown.example", "office"} {
+			if strings.Contains(data, sensitive) {
+				t.Fatalf("%s leaked %s: %s", q.GroupBy, sensitive, data)
+			}
+		}
+		return response.(aiQueryResult)
+	}
+	result := run(Query{Limit: 1})
+	if !result.From.Equal(scope.Now.Add(-24*time.Hour)) || result.Coverage.CoveredSeconds != 75 || result.Coverage.Unknown != (QueryAmount{}) || len(result.Rows) != 1 || result.Rows[0].Label != "cdn.example" || result.Rows[0].Upload != 4 || result.Rows[0].Download != 21 || result.TotalRows != 3 || !result.Truncated {
+		t.Fatalf("scoped default: %+v", result)
+	}
+	if got := run(Query{Offset: 1}); len(got.Rows) != 2 || got.Rows[0].Label != "partial.example" {
+		t.Fatal(got)
+	}
+	for _, dim := range []string{"device", "sourceIP", "instance", "config", "domain", "node", "provider", "rule", "line", "category", "outbound"} {
+		q := Query{GroupBy: dim}
+		rows := run(q).Rows
+		if len(rows) == 0 {
+			t.Fatal(dim)
+		}
+		for _, row := range rows {
+			q.Filters = map[string][]string{dim: {row.Key}}
+			if got := run(q); len(got.Rows) != 1 || got.Rows[0] != row {
+				t.Fatalf("%s %+v round trip: %+v", dim, row, got)
+			}
+		}
+	}
+	ips := run(Query{GroupBy: "sourceIP"})
+	if ips.Rows[0].Key == ":missing" || ips.Rows[0].Download != 21 {
+		t.Fatal(ips)
+	}
+	got := run(Query{GroupBy: "line", Filters: map[string][]string{"sourceIP": {ips.Rows[0].Key}, "domain": {"v:cdn.example"}, "config": {"before"}}})
+	if len(got.Rows) != 1 || got.Rows[0].Label != "Premium" || got.Rows[0].Download != 6 {
+		t.Fatal(got)
+	}
+	if got := run(Query{Filters: map[string][]string{"sourceIP": {"v:192.168.1.9"}}}); len(got.Rows) != 0 {
+		t.Fatal("raw IP accepted as an oracle")
+	}
+	scope.Instances = append(scope.Instances, second)
+	scope.Days = 35
+	if got := run(Query{}); len(got.Rows) != 4 || got.Rows[0].Instance != second || got.Rows[0].Download != 2000 || !got.From.Equal(scope.Now.Add(-7*24*time.Hour)) {
+		t.Fatal(got)
+	}
+	if got := run(Query{Instances: []string{second}, Filters: map[string][]string{"instance": {scope.Instances[0]}}}); len(got.Rows) != 0 || len(got.Coverage.Instances) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestAIScopeRestrictions(t *testing.T) {
+	db, scope, second := aiFixture(t)
+	ctx := t.Context()
+	end := scope.Now
+	start := end.Add(-time.Hour)
+	for _, change := range []func(*AIScope){
+		func(s *AIScope) { s.Instances = nil }, func(s *AIScope) { s.Devices = nil }, func(s *AIScope) { s.Devices = []string{""} }, func(s *AIScope) { s.Lookup = nil },
+		func(s *AIScope) { s.Days = 0 }, func(s *AIScope) { s.Days = 36 }, func(s *AIScope) { s.Instances = nil; s.AllTraffic = true },
+	} {
+		bad := scope
+		change(&bad)
+		if _, err := db.AIQuery(ctx, bad, end, Query{}); !errors.Is(err, ErrInvalidQuery) {
+			t.Fatalf("scope %+v: %v", bad, err)
+		}
+		if _, err := db.AISamples(ctx, bad, start, end, nil); !errors.Is(err, ErrInvalidQuery) {
+			t.Fatalf("scope %+v: %v", bad, err)
+		}
+	}
+	for _, times := range [][2]time.Time{{end.Add(-25 * time.Hour), start}, {start, end.Add(time.Minute)}, {start.Add(time.Second), end}, {end, end}, {end, start}} {
+		if _, err := db.AISamples(ctx, scope, times[0], times[1], nil); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("samples %v: %v", times, err)
+		}
+		if _, err := db.AIQuery(ctx, scope, end, Query{From: times[0], To: times[1]}); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("query %v: %v", times, err)
+		}
+	}
+	for _, q := range []Query{{GroupBy: "originSession"}, {GroupBy: "chain"}, {Limit: 101}, {Offset: -1}, {Timezone: "oops"}, {Instances: []string{second}}, {Filters: map[string][]string{"instance": {second}}}, {Filters: map[string][]string{"custom": {}}}} {
+		if _, err := db.AIQuery(ctx, scope, end, q); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("query %+v: %v", q, err)
+		}
+	}
+	if _, err := db.AISamples(ctx, scope, start, end, []string{"https://secret"}); !errors.Is(err, ErrInvalidQuery) {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := db.AIQuery(cancelled, scope, end, Query{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestAISamplesTruncationAndOverflow(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	start := scope.Now.Add(-time.Minute)
+	s := Segment{ID: "many", State: "latest", Config: "after", From: start, To: scope.Now}
+	b := Batch{InstanceID: scope.Instances[0], Generation: 1, Sequence: 2}
+	for i := 0; i <= aiSampleLimit; i++ {
+		b.Rows = append(b.Rows, BucketRow{Minute: start, Observed: s, Origin: s, Domain: fmt.Sprintf("%d.example", i), Outbound: "direct", Download: int64(i + 1)})
+	}
+	if err := db.Commit(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	got := dbMust[AISampleResult](t)(db.AISamples(t.Context(), scope, start, scope.Now, nil))
+	if !got.Truncated || len(got.Rows) != aiSampleLimit || got.Rows[0].Bytes != aiSampleLimit+1 {
+		t.Fatalf("truncated=%t rows=%d", got.Truncated, len(got.Rows))
+	}
+	b.Sequence++
+	b.Rows = b.Rows[:1]
+	b.Rows[0].Upload = math.MaxInt64
+	if err := db.Commit(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AISamples(t.Context(), scope, start, scope.Now, []string{"0.example"}); err == nil {
+		t.Fatal("overflow accepted")
+	}
+}
