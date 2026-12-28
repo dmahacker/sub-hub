@@ -36,6 +36,23 @@ const render = (page: React.ReactNode, changes?: Partial<Workspace>, entry = '/a
   return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter initialEntries={[entry]}>{page}</MemoryRouter></QueryClientProvider>)
 }
 
+const answerPage = (answer: string) => render(<AIPage />, {
+  runs: [{ ...failed, status: 'completed', error: '', prompt: '**原始问题**', answer }],
+})
+
+it('renders only the answer as Markdown inside a focusable reading area', () => {
+  const html = answerPage('## 分析\n\n- **经济线路** `DIRECT`\n\n| 线路 | 流量 |\n| --- | --- |\n| 下载 | 1 GB |\n\n```\nMATCH,Proxy\n```')
+  for (const text of ['**原始问题**', '<h2>分析</h2>', '<ul>', '<strong>经济线路</strong>', '<code>DIRECT</code>', '<table>', '<td>1 GB</td>', '<pre><code>MATCH,Proxy']) expect(html).toContain(text)
+  expect(html).toMatch(/<div class="ai-answer"[^>]*tabindex="0"/i)
+  expect(html).toContain('aria-label="AI 回复"')
+})
+
+it('does not execute model HTML, load remote images or expose dangerous links', () => {
+  const html = answerPage('[文档](https://example.org) [脚本](javascript:alert) ![图示](https://tracker.invalid/pixel)\n\n<script>alert(1)</script>')
+  expect(html).toContain('href="https://example.org"')
+  expect(html).toContain('图示')
+  expect(html).not.toMatch(/<script|<img|tracker\.invalid|href="javascript:/i)
+})
 it('loads a run deep link without showing unrelated records or treating it as missing while fetching', () => {
   const html = render(<AIPage />, { runs: [failed] }, '/ai?run=pending')
   expect(html).toContain('正在载入')

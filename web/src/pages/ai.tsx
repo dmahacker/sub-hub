@@ -8,6 +8,7 @@ import { ago, fullTime } from '../lib/format'
 import { toast } from '../lib/toast'
 import { Button, Empty, Field, FormDialog, Loading, Notice, PageHeader } from '../ui'
 import { Access } from './ai-access'
+import { AIAnswer } from './ai-answer'
 import { Proposals } from './ai-review'
 import { RetryRun, RunTrace } from './ai-run'
 import './ai.css'
@@ -142,7 +143,7 @@ function RunCard({ run: r, data, load }: { run: Run; data: Workspace; load: () =
       </header>
       {r.scope && <p className="hint">{scopeText(data, r.scope)}</p>}
       {r.prompt && <p className="ai-text ai-prompt">{r.prompt}</p>}
-      {r.answer && <p className="ai-text">{r.answer}</p>}
+      {r.answer && <AIAnswer text={r.answer} />}
       {r.error && <Notice kind="error">{r.error}</Notice>}
       <RunTrace run={r} />
       {r.status === 'failed' && <RetryRun run={r} data={data} load={load} />}

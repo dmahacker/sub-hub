@@ -1,12 +1,11 @@
 import { Bot, ChartNoAxesCombined, CloudDownload, ListTree, LogOut, Map, MonitorSmartphone, Settings2, Waypoints } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { api, publishDraft, queries, refresh, useAction, useDraft, useMe, usePublished, useStatus, useSummary, useView } from './lib/data'
 import { ago, plain, sectionName } from './lib/format'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
 import { AdvancedPage } from './pages/advanced'
-import { AIPage } from './pages/ai'
 import { CollectorsPage } from './pages/collectors'
 import { DevicesPage } from './pages/devices'
 import { LinesPage } from './pages/lines'
@@ -16,6 +15,11 @@ import { SourcesPage } from './pages/sources'
 import { StatsPage } from './pages/stats'
 import { TrafficPage } from './pages/traffic'
 import { Button, Dialog, IconButton, Loading, Mark, Notice, TextField, Toaster } from './ui'
+
+const AIPage = lazy(() => import('./pages/ai').then(
+  ({ AIPage }) => ({ default: AIPage }),
+  () => ({ default: () => <Notice kind="error" action={<Button onClick={() => location.reload()}>刷新页面</Button>}>AI 工作台加载失败，请刷新页面重试。</Notice> }),
+))
 
 export function App() {
   const me = useMe()
@@ -132,7 +136,7 @@ function Frame({ me }: { me: Me }) {
           <Route path="/settings/advanced" element={<AdvancedPage />} />
           <Route path="/settings/collectors" element={<CollectorsPage />} />
           <Route path="/stats" element={<StatsPage />} />
-          <Route path="/ai" element={<AIPage />} />
+          <Route path="/ai" element={<Suspense fallback={<Loading />}><AIPage /></Suspense>} />
           <Route path="/devices" element={<DevicesPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

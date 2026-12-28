@@ -14,6 +14,20 @@
 .ai-status dt { color: var(--muted); }
 .ai-status dd { text-align: right; }
 .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.ai-answer { max-height: min(55dvh, 480px); overflow: auto; padding-inline-end: 8px; line-height: 1.75; }
+.ai-answer :is(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: 1.05em; line-height: 1.45; }
+.ai-answer h1 { font-size: 1.3em; }
+.ai-answer h2 { font-size: 1.15em; }
+.ai-answer > * + *, .ai-answer li > p + p { margin-top: .75em; }
+.ai-answer :is(ul, ol) { padding-inline-start: 1.6em; list-style: revert; }
+.ai-answer li + li { margin-top: .25em; }
+.ai-answer blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--line); color: var(--muted); }
+.ai-answer :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--sunken); }
+.ai-answer hr { border: 0; border-top: 1px solid var(--line); }
+.ai-answer-table { overflow-x: auto; }
+.ai-answer table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.ai-answer :is(th, td) { padding: 6px 10px; border: 1px solid var(--line); overflow-wrap: normal; }
+.ai-answer th { background: var(--sunken); }
 .ai-prompt { background: var(--sunken); border-radius: var(--radius); padding: 10px 14px; }
 textarea.input.ai-input { min-height: 90px; font: inherit; }
 .ai-run-steps { gap: 8px; }
