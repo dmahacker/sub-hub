@@ -307,6 +307,38 @@ func TestOutputIdentity(t *testing.T) {
 	}
 }
 
+func TestSaveOutputsRollback(t *testing.T) {
+	s := open(t, t.TempDir())
+	now := time.Now().Truncate(time.Second)
+	if err := s.SaveOutput(Output{Device: "d1", Content: []byte("old"), At: now}, identity.Output{Device: "d1", ID: "old", ContentKey: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	// The second device cannot reuse the first device's marker.
+	at := now.Add(time.Minute)
+	err := s.SaveOutputs(
+		OutputUpdate{Output: Output{Device: "d1", Content: []byte("new"), ConfigVersion: 2, At: at}, Identity: identity.Output{Device: "d1", ID: "new", ContentKey: "new"}},
+		OutputUpdate{Output: Output{Device: "d2", Content: []byte("bad"), ConfigVersion: 2, At: at}, Identity: identity.Output{Device: "d2", ID: "new", ContentKey: "bad"}},
+	)
+	if err == nil {
+		t.Fatal("accepted a marker collision")
+	}
+	if out := must[Output](t)(s.Output("d1")); string(out.Content) != "old" || !out.At.Equal(now) {
+		t.Fatal("first output changed")
+	}
+	if _, err := s.Output("d2"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("second device link persisted", err)
+	}
+	if old := must[identity.Output](t)(s.Identity("old")); old.LatestID != old.ID {
+		t.Fatal("current marker changed")
+	}
+	if _, err := s.Identity("new"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("new marker persisted", err)
+	}
+	if version := must[int64](t)(s.GenerationVersion("new", at)); version != 0 {
+		t.Fatal("new generation persisted", version)
+	}
+}
+
 func TestOutputGenerationHistory(t *testing.T) {
 	dir := t.TempDir()
 	s := open(t, dir)

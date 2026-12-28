@@ -156,6 +156,10 @@ func (s *snapshot) checkExceptions(o model.Overlay) error {
 func (p Pattern) intersects(r rules.Rule) (hit, unknown bool) {
 	switch r.Type {
 	case "DOMAIN":
+		// Subscriptions can render exact conditions outside Matches' DNS subset.
+		if !validDomain(r.Value) {
+			return false, true
+		}
 		return p.Matches(r.Value), false
 	case "DOMAIN-SUFFIX":
 		return under(p.Domain, r.Value) || under(r.Value, p.Domain), false

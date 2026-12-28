@@ -52,6 +52,27 @@ func (s *Store) GenerationVersion(marker string, at time.Time) (int64, error) {
 
 // SaveOutput publishes the bytes and their attribution snapshot atomically.
 func (s *Store) SaveOutput(o Output, meta identity.Output) error {
+	return s.SaveOutputs(OutputUpdate{Output: o, Identity: meta})
+}
+
+type OutputUpdate struct {
+	Output   Output
+	Identity identity.Output
+}
+
+// SaveOutputs commits the whole group's content, markers and generations together.
+func (s *Store) SaveOutputs(updates ...OutputUpdate) error {
+	return s.tx(func(tx *sql.Tx) error {
+		for _, update := range updates {
+			if err := saveOutput(tx, update.Output, update.Identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func saveOutput(tx *sql.Tx, o Output, meta identity.Output) error {
 	if meta.ID == "" || meta.ContentKey == "" || meta.Device != o.Device {
 		return errors.New("成品标识无效")
 	}
@@ -64,37 +85,35 @@ func (s *Store) SaveOutput(o Output, meta identity.Output) error {
 	if err != nil {
 		return err
 	}
-	return s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO devices (id, token) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`, o.Device, newToken()); err != nil {
-			return err
-		}
-		if err := changed(tx.Exec(`UPDATE devices SET content = ?, etag = ?, config_version = ?, generated_at = ?, checked_at = ?, error = '', notes = ? WHERE id = ?`,
-			o.Content, o.ETag, o.ConfigVersion, unix(o.At), unix(o.At), string(notes), o.Device)); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(pruneIdentities, unix(o.At.Add(-identityRetention))); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE output_identities SET replaced_at = ? WHERE device = ? AND replaced_at IS NULL AND id != ?`, unix(o.At), o.Device, meta.ID); err != nil {
-			return err
-		}
-		// A reused ID must still refer to the same device and unmarked bytes.
-		if err := changed(tx.Exec(`INSERT INTO output_identities (id, device, content_key, generated_at, snapshot) VALUES (?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO devices (id, token) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`, o.Device, newToken()); err != nil {
+		return err
+	}
+	if err := changed(tx.Exec(`UPDATE devices SET content = ?, etag = ?, config_version = ?, generated_at = ?, checked_at = ?, error = '', notes = ? WHERE id = ?`,
+		o.Content, o.ETag, o.ConfigVersion, unix(o.At), unix(o.At), string(notes), o.Device)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(pruneIdentities, unix(o.At.Add(-identityRetention))); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE output_identities SET replaced_at = ? WHERE device = ? AND replaced_at IS NULL AND id != ?`, unix(o.At), o.Device, meta.ID); err != nil {
+		return err
+	}
+	// A reused ID must still refer to the same device and unmarked bytes.
+	if err := changed(tx.Exec(`INSERT INTO output_identities (id, device, content_key, generated_at, snapshot) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET replaced_at = NULL, generated_at = excluded.generated_at, snapshot = excluded.snapshot
 			WHERE device = excluded.device AND content_key = excluded.content_key`, meta.ID, o.Device, meta.ContentKey, unix(o.At), string(snapshot))); err != nil {
-			return err
-		}
-		// Origins have second precision. Never choose a winner if the same
-		// marker was generated for two versions during that second.
-		if _, err := tx.Exec(`INSERT INTO output_generations(marker,generated_at,config_version) VALUES(?,?,?)
+		return err
+	}
+	// Origins have second precision. Never choose a winner if the same
+	// marker was generated for two versions during that second.
+	if _, err := tx.Exec(`INSERT INTO output_generations(marker,generated_at,config_version) VALUES(?,?,?)
 			ON CONFLICT(marker,generated_at) DO UPDATE SET config_version=0
 			WHERE config_version<>excluded.config_version`, meta.ID, unix(o.At), o.ConfigVersion); err != nil {
-			return err
-		}
-		// A long-lived marker may still be in use. Keep its last generation
-		// until the identity itself expires, even if it is older than 35 days.
-		_, err := tx.Exec(`DELETE FROM output_generations WHERE generated_at < ? AND generated_at <
-			(SELECT generated_at FROM output_identities WHERE id=marker)`, unix(o.At.Add(-identityRetention)))
 		return err
-	})
+	}
+	// A long-lived marker may still be in use. Keep its last generation
+	// until the identity itself expires, even if it is older than 35 days.
+	_, err = tx.Exec(`DELETE FROM output_generations WHERE generated_at < ? AND generated_at <
+			(SELECT generated_at FROM output_identities WHERE id=marker)`, unix(o.At.Add(-identityRetention)))
+	return err
 }

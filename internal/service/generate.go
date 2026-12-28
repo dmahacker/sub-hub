@@ -222,6 +222,8 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	groupSize := dynamicDeviceCount(cfg)
+	var pending []store.OutputUpdate
 	for _, d := range cfg.Devices {
 		out, meta, err := s.renderDevice(ctx, cfg, d, set)
 		if err != nil {
@@ -232,11 +234,43 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 			continue
 		}
 		out.ConfigVersion = version
+		if groupSize > 1 && slices.Contains(d.Layers, AILayerID) {
+			pending = append(pending, store.OutputUpdate{Output: out, Identity: meta})
+			continue
+		}
 		if err := s.st.SaveOutput(out, meta); err != nil {
 			return err
 		}
 	}
+	// Never publish a partial refresh of a shared dynamic exception, even
+	// when the last device is the only one whose subscription drifted.
+	if groupSize > 1 && len(pending) == groupSize {
+		return s.st.SaveOutputs(pending...)
+	}
+	for _, update := range pending {
+		if err := s.st.OutputFailed(update.Output.Device, "共享 AI 规则层的其他设备生成失败，本次未更新，请重新审核", s.now()); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func dynamicDeviceCount(cfg model.Config) int {
+	layer := reservedLayer(cfg)
+	if layer == nil || !slices.ContainsFunc(layer.Overlay.Sections, func(sec model.SectionOp) bool {
+		return slices.ContainsFunc(sec.Rules, func(rule string) bool {
+			return strings.HasPrefix(rule, "DOMAIN-SUFFIX,") || strings.HasPrefix(rule, "DOMAIN-REGEX,")
+		})
+	}) {
+		return 0
+	}
+	count := 0
+	for _, device := range cfg.Devices {
+		if slices.Contains(device.Layers, AILayerID) {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.Device, set nodeSet) (out store.Output, meta identity.Output, err error) {

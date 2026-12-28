@@ -114,6 +114,22 @@ func TestDynamicSafety(t *testing.T) {
 	deny(t, cfg, base(anchor), c)
 }
 
+func TestDynamicInvalidExactReject(t *testing.T) {
+	cfg := dynamicConfig()
+	change := Change{Action: "set", Match: "suffix", Domain: "example.org", Line: "bulk"}
+	anchor := inline("source", "Sites", "DOMAIN-SUFFIX,example.org")
+	withReject := base(anchor, inline("later", "Ads", "DOMAIN,_service.example.org"))
+	next, _ := preview(t, cfg, base(anchor), change)
+	resolved, err := withReject(next, next.Devices[0].Layers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CheckExceptions(next.Layers[1].Overlay, resolved) == nil {
+		t.Error("refresh treated a non-DNS exact condition as disjoint")
+	}
+	deny(t, cfg, withReject, change)
+}
+
 func TestDynamicRoutesAndConflicts(t *testing.T) {
 	c := Change{Action: "set", Match: "regex", Domain: "example.org", Pattern: `r[0-9]+`, Line: "direct"}
 	cfg := dynamicConfig()

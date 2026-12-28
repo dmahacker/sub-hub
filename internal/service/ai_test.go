@@ -152,3 +152,64 @@ func TestDynamicRefresh(t *testing.T) {
 		t.Fatal("failed to reset", out.Error)
 	}
 }
+
+func TestSharedDynamicRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocked string
+		dynamic       bool
+	}{
+		{"dynamic", "rr99.ai.example", true},
+		{"exact only", "download.ai.example", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			e.web.set("/base.ini", "ruleset=AI,"+e.web.URL+"/ai.list\nruleset=Extra,"+e.web.URL+"/extra.list\nruleset=Rest,[]FINAL")
+			e.web.set("/extra.list", "DOMAIN,original.example")
+			if tc.dynamic {
+				e.publishDynamic()
+			} else {
+				e.publishAIException()
+			}
+			cfg, _, err := e.Draft()
+			e.ok(err)
+			// Only the second device treats the changing subscription as a block list.
+			cfg.Layers = append(cfg.Layers, model.Layer{ID: "block", Name: "拦截", Overlay: model.Overlay{
+				Categories: []model.CategoryOp{{Op: "set", Name: "Extra", Target: &model.Target{Kind: model.ToReject}}},
+			}})
+			cfg.Devices[1].Layers = []string{"mine", AILayerID, "block"}
+			cfg.Devices = append(cfg.Devices, model.Device{ID: "d3", Name: "电脑", Format: FormatMihomo})
+			e.publish(cfg)
+			before := []store.Output{e.output("d1"), e.output("d2"), e.output("d3")}
+			e.now = e.now.Add(time.Minute)
+			e.web.set("/extra.list", "DOMAIN,"+tc.blocked)
+			e.ok(e.RefreshFeed(t.Context(), cfg.Base.URL))
+			for _, old := range before {
+				retain := old.Device == "d2" || old.Device == "d1" && tc.dynamic
+				e.checkSharedRefresh(old, retain)
+			}
+			e.now = e.now.Add(time.Minute)
+			e.web.set("/extra.list", "DOMAIN,recovered.example")
+			e.ok(e.RefreshFeed(t.Context(), cfg.Base.URL))
+			for _, old := range before {
+				if out := e.output(old.Device); out.Error != "" || !out.At.Equal(e.now) || !bytes.Contains(out.Content, []byte("recovered.example")) {
+					t.Errorf("%s did not recover: %q", old.Device, out.Error)
+				}
+			}
+		})
+	}
+}
+
+func (e *env) checkSharedRefresh(old store.Output, retain bool) {
+	e.t.Helper()
+	if old.Error != "" || !bytes.Contains(old.Content, []byte("original.example")) {
+		e.t.Fatal("invalid initial output", old.Device, old.Error)
+	}
+	out := e.output(old.Device)
+	if retain {
+		if !strings.Contains(out.Error, "重新审核") || !out.At.Equal(old.At) || out.ETag != old.ETag || !bytes.Equal(out.Content, old.Content) {
+			e.t.Errorf("%s did not retain its last good output: %q", old.Device, out.Error)
+		}
+	} else if out.Error != "" || !out.At.Equal(e.now) || out.ETag == old.ETag {
+		e.t.Errorf("independent device %s did not refresh: %q", old.Device, out.Error)
+	}
+}
