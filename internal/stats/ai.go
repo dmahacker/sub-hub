@@ -191,10 +191,6 @@ func (db *DB) AILineLabel(name string) string {
 // domain list requests all domains; include "" to also select missing domains
 // alongside specific targets.
 func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, domains []string) (AISampleResult, error) {
-	now := scope.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
 	if len(domains) > aiSampleLimit {
 		return AISampleResult{}, ErrInvalidQuery
 	}
@@ -205,9 +201,31 @@ func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, 
 			return AISampleResult{}, ErrInvalidQuery
 		}
 	}
+	return db.aiSamples(ctx, scope, from, to, wanted, "")
+}
+
+// AISamplesUnderDomain includes the parent, its subdomains and missing-domain
+// rows so callers can account for traffic without hostname evidence.
+func (db *DB) AISamplesUnderDomain(ctx context.Context, scope AIScope, from, to time.Time, domain string) (AISampleResult, error) {
+	domain = hostname(domain)
+	if domain == "" {
+		return AISampleResult{}, ErrInvalidQuery
+	}
+	return db.aiSamples(ctx, scope, from, to, nil, domain)
+}
+
+func (db *DB) aiSamples(ctx context.Context, scope AIScope, from, to time.Time, wanted []string, underDomain string) (AISampleResult, error) {
+	now := scope.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	result := AISampleResult{Rows: []AISample{}}
 	r, err := db.aiRead(ctx, scope, now, Query{From: from, To: to}, func(a aiTraffic, r *Result) error {
-		if len(wanted) > 0 {
+		if underDomain != "" {
+			suffix := "." + underDomain
+			a.from += ` AND (l.domain='' OR l.domain=? OR substr(l.domain,?)=?)`
+			a.args = append(a.args, underDomain, -len(suffix), suffix)
+		} else if len(wanted) > 0 {
 			a.from += ` AND l.domain IN (SELECT value FROM json_each(?))`
 			a.args = append(a.args, queryList(wanted))
 		}

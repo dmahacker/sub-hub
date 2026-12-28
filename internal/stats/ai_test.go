@@ -108,6 +108,64 @@ func TestAISamplesOriginAndWindows(t *testing.T) {
 	}
 }
 
+func TestAISamplesUnderDomain(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	ctx := t.Context()
+	end := scope.Now
+	start, mid := end.Add(-2*time.Minute), end.Add(-time.Minute)
+	home := Segment{ID: "home-origin", Config: "after", State: "latest", From: mid, To: end}
+	office := Segment{ID: "office-origin", Config: "other", State: "latest", From: mid, To: end}
+	batch := Batch{InstanceID: scope.Instances[0], Generation: 1, Sequence: 2, Rows: []BucketRow{
+		{Minute: mid, Observed: home, Origin: home, Domain: "a.b.cdn.example", Outbound: "direct", Download: 20},
+		{Minute: mid, Observed: home, Origin: home, Domain: "notcdn.example", Download: 2000},
+		{Minute: mid, Observed: home, Origin: home, Domain: "cdn.example.evil", Download: 3000},
+		{Minute: mid, Observed: home, Origin: office, Domain: "private.cdn.example", Download: 4000},
+		{Minute: mid, Observed: home, Origin: office, Download: 5000},
+	}}
+	if err := db.Commit(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	got := dbMust[AISampleResult](t)(db.AISamplesUnderDomain(ctx, scope, start, end, "CDN.Example."))
+	if got.Truncated || len(got.Rows) != 4 || got.Coverage.Unknown != (QueryAmount{}) || got.Coverage.CoveredSeconds != 75 {
+		t.Fatalf("domain boundary and coverage: %+v", got)
+	}
+	for i, domain := range []string{"a.b.cdn.example", "cdn.example", "cdn.example", ""} {
+		row := got.Rows[i]
+		if row.Instance != scope.Instances[0] || row.Device != "home" || row.Domain != domain || row.Verified != (domain != "") {
+			t.Fatalf("row %d: %+v", i, row)
+		}
+	}
+	before := dbMust[AISampleResult](t)(db.AISamplesUnderDomain(ctx, scope, start, mid, "cdn.example"))
+	if len(before.Rows) != 1 || before.Rows[0].Bytes != 9 {
+		t.Fatalf("exclusive end: %+v", before)
+	}
+	exact := dbMust[AISampleResult](t)(db.AISamples(ctx, scope, start, end, []string{"cdn.example"}))
+	if len(exact.Rows) != 2 || exact.Rows[0].Bytes != 15 || exact.Rows[1].Bytes != 10 {
+		t.Fatalf("exact samples: %+v", exact)
+	}
+	for _, domain := range []string{"", "*.example", "(?i).*", "%._", "' OR 1=1 --", "https://cdn.example", "127.0.0.1"} {
+		if _, err := db.AISamplesUnderDomain(ctx, scope, start, end, domain); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("domain %q: %v", domain, err)
+		}
+	}
+	if _, err := db.AISamplesUnderDomain(ctx, scope, end.Add(-25*time.Hour), end, "cdn.example"); !errors.Is(err, ErrInvalidQuery) {
+		t.Errorf("outside authorized window: %v", err)
+	}
+
+	batch.Sequence++
+	batch.Rows = nil
+	for i := 1; i <= aiSampleLimit+1; i++ {
+		batch.Rows = append(batch.Rows, BucketRow{Minute: mid, Observed: home, Origin: home, Domain: fmt.Sprintf("%d.many.example", i), Download: int64(i)})
+	}
+	if err := db.Commit(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	many := dbMust[AISampleResult](t)(db.AISamplesUnderDomain(ctx, scope, mid, end, "many.example"))
+	if !many.Truncated || len(many.Rows) != aiSampleLimit || many.Rows[0].Bytes != aiSampleLimit+1 || many.Coverage.Unknown.Download != (aiSampleLimit+1)*(aiSampleLimit+2)/2 {
+		t.Fatalf("truncated=%t rows=%d unknown=%+v", many.Truncated, len(many.Rows), many.Coverage.Unknown)
+	}
+}
+
 func TestAISamplesKeepOriginGenerationsSeparate(t *testing.T) {
 	db, scope, _ := aiFixture(t)
 	at := scope.Now.Add(-time.Minute)
