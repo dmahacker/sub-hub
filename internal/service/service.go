@@ -39,6 +39,7 @@ type Service struct {
 	log    *slog.Logger
 
 	generate sync.Mutex // held while publishing and writing outputs
+	geoDirty bool       // protected by generate; disk hashes need reconciliation
 	tick     sync.Mutex
 	keys     keyedMutex // one download per source or feed at a time
 
@@ -61,7 +62,12 @@ func New(o Options) *Service {
 	if o.Geo == nil {
 		o.Geo = DefaultGeoFiles
 	}
-	return &Service{st: o.Store, exe: o.Exe, geoDir: filepath.Join(o.Dir, "geo"), geo: o.Geo, now: o.Now, log: o.Log, parsed: map[int64]parsedNodes{}}
+	s := &Service{st: o.Store, exe: o.Exe, geoDir: filepath.Join(o.Dir, "geo"), geo: o.Geo, now: o.Now, log: o.Log, parsed: map[int64]parsedNodes{}}
+	// Run is asynchronous; reconcile before the first confirmation can arrive.
+	if err := s.reconcileGeo(); err != nil {
+		s.log.Error("reconcile GEO inputs", "error", err)
+	}
+	return s
 }
 
 type keyedMutex struct {

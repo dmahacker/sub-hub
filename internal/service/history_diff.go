@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"subhub/internal/model"
+	"subhub/internal/rules"
 )
 
 // Snapshots contain structs, pointers, scalar fields and ordered slices only.
@@ -279,6 +280,70 @@ func (d *historyChanges) list(path string, a, b reflect.Value, rules bool) {
 	}
 }
 
+// Match conditions can be installed by a section or by a later layer's
+// overlay. Count per location so moving a condition doesn't hide its addition.
+type ruleLocation struct {
+	layer, section, condition string
+}
+
+func ruleCounts(cfg model.Config) map[ruleLocation]int {
+	counts := make(map[ruleLocation]int)
+	for _, layer := range cfg.Layers {
+		count := func(section, raw string, delta int) {
+			if r, err := rules.ParseRule(raw); err == nil {
+				raw = r.String()
+			}
+			counts[ruleLocation{layer.ID, section, raw}] += delta
+		}
+		for _, section := range layer.Overlay.Sections {
+			for _, raw := range section.Rules {
+				count(section.ID, raw, 1)
+			}
+		}
+		for _, op := range layer.Overlay.Rules {
+			if op.Op == model.OpRemove {
+				count(op.Section, op.Rule, -1)
+			} else {
+				count(op.Section, op.Rule, 1)
+			}
+		}
+	}
+	return counts
+}
+
+// Include removal of a negative operation even when its location is absent
+// from the next snapshot: removing an override can expose an older rule.
+func addedConditions(before, after map[ruleLocation]int) map[string]bool {
+	added := make(map[string]bool)
+	for loc, n := range after {
+		if n > before[loc] {
+			added[loc.condition] = true
+		}
+	}
+	for loc, n := range before {
+		if n < 0 && after[loc] > n {
+			added[loc.condition] = true
+		}
+	}
+	return added
+}
+
+// A restored condition could take precedence over a later route even though
+// the individual lists merged cleanly. The destination may be in another layer.
+func shadowsLaterRoute(target, current, restored model.Config) bool {
+	if sameValue(reflect.ValueOf(target.Layers), reflect.ValueOf(current.Layers)) ||
+		sameValue(reflect.ValueOf(current.Layers), reflect.ValueOf(restored.Layers)) {
+		return false
+	}
+	live := ruleCounts(current)
+	later := addedConditions(ruleCounts(target), live)
+	for condition := range addedConditions(live, ruleCounts(restored)) {
+		if later[condition] {
+			return true
+		}
+	}
+	return false
+}
 func undoConfig(parent, target, current model.Config) (model.Config, error) {
 	parent.KnownCategories, target.KnownCategories = nil, nil
 	known := current.KnownCategories
@@ -288,6 +353,9 @@ func undoConfig(parent, target, current model.Config) (model.Config, error) {
 		return model.Config{}, err
 	}
 	cfg := result.Interface().(model.Config)
+	if shadowsLaterRoute(target, current, cfg) {
+		return model.Config{}, conflict("规则去向")
+	}
 	cfg.KnownCategories = known
 	return cfg, nil
 }
@@ -446,18 +514,28 @@ func restoreMoves(order []itemKey, parent, target, current sequence, crossed map
 	for i, key := range after {
 		ranks[key] = i
 	}
-	for i, key := range after {
-		if key == before[i] {
-			continue
+	// Partition the permutation into minimal independent spans. Even a key
+	// that kept its rank inside a span is crossed by the moving endpoints.
+	for start := 0; start < len(after); {
+		end := start
+		for i := start; i <= end; i++ {
+			end = max(end, ranks[before[i]])
 		}
-		pos, ok := positions[key]
-		if !ok || crossed[key] || target.count[key.itemID] > 1 || current.count[key.itemID] > 1 {
-			return false
+		if end > start {
+			pos, ok := positions[after[start]]
+			if !ok || pos+end-start >= len(order) || !slices.Equal(order[pos:pos+end-start+1], after[start:end+1]) {
+				return false
+			}
+			for _, key := range after[start : end+1] {
+				// alignRules may reuse a key for a replacement, but the raw
+				// occurrence count still reflects the actual rule identity.
+				if crossed[key] || target.count[key.itemID] != 1 || current.count[key.itemID] != 1 {
+					return false
+				}
+			}
+			copy(order[pos:], before[start:end+1])
 		}
-		if pos-i != positions[before[i]]-ranks[before[i]] {
-			return false
-		}
-		order[pos] = before[i]
+		start = end + 1
 	}
 	return true
 }

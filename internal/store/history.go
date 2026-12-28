@@ -184,6 +184,11 @@ func TxInputsFingerprint(tx *sql.Tx) (string, error) {
 		if err := rows.Scan(&kind, &id, &settings, &snapshot, &pos); err != nil {
 			return "", err
 		}
+		// A GEO refresh persists a null marker before replacing the file.
+		// Never mint or accept a preview until its checksum is durable again.
+		if kind == "geo" && settings == "null" {
+			return "", errors.New("地理数据尚未同步，请稍后重试")
+		}
 		if err := enc.Encode([]any{kind, id, settings, snapshot, pos}); err != nil {
 			return "", err
 		}

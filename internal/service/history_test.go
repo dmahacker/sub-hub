@@ -1,9 +1,12 @@
 package service
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -314,5 +317,119 @@ func TestHistorySectionMoveAndCategoryTarget(t *testing.T) {
 	c.Layers[0].Overlay.Categories[0].Target.Line = "l3"
 	if _, err := undoConfig(a, b, c); err == nil {
 		t.Error("overwrote a later category target")
+	}
+}
+
+func TestHistoryUndoCannotShadowLaterRoute(t *testing.T) {
+	const rule = "DOMAIN,x.example"
+	config := func(first, second []string) model.Config {
+		c := historyRules(first...)
+		c.Layers[0].Overlay.Sections = append(c.Layers[0].Overlay.Sections, model.SectionOp{ID: "own:2", Op: "add", Category: "Rest", Rules: second})
+		return c
+	}
+	parent, target := config([]string{rule}, nil), config(nil, nil)
+	later := config(nil, []string{rule})
+	if _, err := undoConfig(parent, target, later); err == nil {
+		t.Error("restored rule shadows the later section")
+	}
+	later = config(nil, nil)
+	later.Layers = append(later.Layers, model.Layer{ID: "other", Overlay: model.Overlay{Rules: []model.RuleOp{{Op: "add", Section: "own:2", Rule: "domain, X.EXAMPLE"}}}})
+	if _, err := undoConfig(parent, target, later); err == nil {
+		t.Error("restored rule shadows the later layer")
+	}
+	later.Layers[1].Overlay.Rules[0].Rule = "DOMAIN,y.example"
+	if _, err := undoConfig(parent, target, later); err != nil {
+		t.Fatal("unrelated rule", err)
+	}
+}
+
+func TestHistoryUndoReplacedInsideMove(t *testing.T) {
+	layers := func(ids string) model.Config {
+		var cfg model.Config
+		for _, id := range ids {
+			cfg.Layers = append(cfg.Layers, model.Layer{ID: string(id)})
+		}
+		return cfg
+	}
+	if _, err := undoConfig(layers("ABC"), layers("CBA"), layers("CDA")); err == nil {
+		t.Error("restored permutation across a replacement")
+	}
+	if _, err := undoConfig(historyRules("a", "b", "c"), historyRules("c", "b", "a"), historyRules("c", "d", "a")); err == nil {
+		t.Error("alignment hid a rule replacement inside a moved span")
+	}
+	got, err := undoConfig(layers("ABCDE"), layers("BACED"), layers("BAFED"))
+	if err != nil || len(historyDiff(got, layers("ABFDE"))) != 0 {
+		t.Fatal("independent replacement between moves", got, err)
+	}
+}
+
+func TestHistoryGeoStartupReconcilesDisk(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	e.ok(os.MkdirAll(e.geoDir, 0700))
+	path := filepath.Join(e.geoDir, e.geo[0].Name)
+	restart := func() { e.Service = New(Options{Store: e.st, Dir: e.data, Exe: e.exe}) }
+	for _, content := range []string{"new", "replacement", ""} {
+		review, err := e.ReviewDraft()
+		e.ok(err)
+		if content == "" {
+			e.ok(os.Remove(path))
+		} else {
+			e.ok(os.WriteFile(path, []byte(content), 0600))
+		}
+		restart()
+		if _, err := e.PublishReviewed(t.Context(), review.Revision, review.Stamp); !errors.Is(err, errStaleReview) {
+			t.Fatal("accepted review after file changed", err)
+		}
+		fresh, err := e.ReviewDraft()
+		e.ok(err)
+		restart()
+		again, err := e.ReviewDraft()
+		e.ok(err)
+		if fresh.Stamp != again.Stamp {
+			t.Fatal("unchanged files invalidated review")
+		}
+		var saved, want [sha256.Size]byte
+		if content != "" {
+			want = sha256.Sum256([]byte(content))
+		}
+		if ok, err := e.st.Setting("geo-input:"+e.geo[0].Name, &saved); err != nil || !ok || saved != want {
+			t.Fatal("wrong persisted digest", saved, err)
+		}
+	}
+}
+
+func TestHistoryGeoPersistenceFailure(t *testing.T) {
+	e := setup(t)
+	e.ready()
+	review, err := e.ReviewDraft()
+	e.ok(err)
+	db, err := sql.Open("sqlite", filepath.Join(e.data, store.FileName))
+	e.ok(err)
+	defer func() { e.ok(db.Close()) }()
+	_, err = db.Exec(`CREATE TRIGGER fail_geo BEFORE INSERT ON settings WHEN NEW.key LIKE 'geo-input:%' AND NEW.value <> 'null' BEGIN SELECT RAISE(FAIL,'hash write failed'); END`)
+	e.ok(err)
+	e.web.set("/geo", "changed")
+	g := GeoFile{Name: e.geo[0].Name, URL: e.web.URL + "/geo", Type: "DOMAIN", Probe: "example.org"}
+	e.ok(os.MkdirAll(e.geoDir, 0700))
+	if err := e.refreshGeoFile(t.Context(), g, ""); err == nil || !strings.Contains(err.Error(), "hash write failed") {
+		t.Fatal(err)
+	}
+	if _, err := e.st.InputsFingerprint(); err == nil {
+		t.Error("fingerprint still usable during failed update")
+	}
+	if _, err := e.PublishReviewed(t.Context(), review.Revision, review.Stamp); err == nil {
+		t.Fatal("accepted stale review after failed hash write")
+	}
+	e.Service = New(Options{Store: e.st, Dir: e.data, Exe: e.exe, Log: e.Service.log})
+	if _, err := e.ReviewDraft(); err == nil {
+		t.Fatal("issued new review before hash persistence recovered")
+	}
+	_, err = db.Exec(`DROP TRIGGER fail_geo`)
+	e.ok(err)
+	fresh, err := e.ReviewDraft()
+	e.ok(err)
+	if fresh.Stamp == review.Stamp {
+		t.Fatal("lost GEO update during restart")
 	}
 }

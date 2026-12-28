@@ -1,6 +1,10 @@
 package httpapi
 
-import "net/http"
+import (
+	"net/http"
+
+	"subhub/internal/service"
+)
 
 func (s *server) compareHistory(w http.ResponseWriter, r *http.Request) error {
 	var in struct{ From, To int64 }
@@ -82,8 +86,19 @@ func (s *server) publishReviewed(w http.ResponseWriter, r *http.Request) error {
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	if _, err := s.Service.PublishReviewed(r.Context(), in.Revision, in.Stamp); err != nil {
+	version, err := s.Service.PublishReviewed(r.Context(), in.Revision, in.Stamp)
+	if err != nil {
 		return err
 	}
-	return s.status(w, r)
+	status, err := s.Service.Status()
+	if err != nil {
+		return err
+	}
+	// Keep the live status fields for legacy clients. A retry can refer to
+	// an earlier publication than the one currently serving devices.
+	reply(w, http.StatusOK, struct {
+		service.Status
+		PublishedVersion int64 `json:"publishedVersion"`
+	}{status, version})
+	return nil
 }
