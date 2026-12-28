@@ -95,6 +95,39 @@ func (p *page) want(order string) {
 	}
 }
 
+func TestPageCopyAIRuleKeepsManualMatchWithoutOriginal(t *testing.T) {
+	const ai = "subhub-ai-v1"
+	p := newPage(t, "Broad")
+	p.ini.Sections[0].Inline = &Rule{Type: "DOMAIN-SUFFIX", Value: "example.com"}
+	p.cfg.Layers = []model.Layer{{ID: ai, Overlay: model.Overlay{
+		Categories: []model.CategoryOp{{Op: "add", Name: "AI", Target: &model.Target{Kind: "line", Line: "l"}}},
+		Sections:   []model.SectionOp{{Op: "add", ID: "ai-rule", Category: "AI", Before: "Broad", Rules: []string{"DOMAIN,a.example.com"}}},
+	}}}
+	p.cfg.Devices = []model.Device{{ID: "phone", Layers: []string{ai}}}
+	p.do("copyAIRule", "ai-rule", "DOMAIN,a.example.com", "Manual", model.Target{Kind: "direct"})
+	for _, state := range []string{"enabled", "disabled", "removed"} {
+		t.Run(state, func(t *testing.T) {
+			in := Input{Base: p.ini, Lines: []model.Line{{ID: "l", Name: "l"}}, DefaultLine: "l"}
+			for _, l := range p.cfg.Layers {
+				if !slices.Contains(p.cfg.Devices[0].Layers, l.ID) || l.ID == ai && state == "disabled" {
+					continue
+				}
+				if l.ID == ai && state == "removed" {
+					l.Overlay = model.Overlay{}
+				}
+				in.Layers = append(in.Layers, layer(l.ID, l.Overlay))
+			}
+			r := Resolve(in)
+			if m := Match(r, "a.example.com"); m.Category != "Manual" || m.Target.Kind != "direct" || len(r.Problems) != 0 {
+				t.Fatalf("match %+v; problems %+v", m, r.Problems)
+			}
+			if m := Match(r, "b.example.com"); m.Category != "Broad" {
+				t.Fatalf("unrelated domain: %+v", m)
+			}
+		})
+	}
+}
+
 func TestDisablingKeepsTheUsersChanges(t *testing.T) {
 	p := newPage(t, "A", "B", "C")
 	p.do("addRule", "C", "DOMAIN,mine.example", "end")

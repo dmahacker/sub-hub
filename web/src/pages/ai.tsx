@@ -49,7 +49,7 @@ export function AIPage() {
 
 function Diagnosis({ data, runId }: { data: Workspace; runId: string | null }) {
   const [clear, setClear] = useState(false)
-  const [remove] = useAction(async () => { await aiPost('clear'); toast({ text: '已清除对话和分析' }) })
+  const [remove] = useAction(async () => { await aiPost('clear'); toast({ text: '已清除对话、分析和未确认的策略草案' }) })
   const selected = runId && data.runs.find((r) => r.id === runId)
   const runs = selected ? [selected] : data.runs
   return (
@@ -58,7 +58,7 @@ function Diagnosis({ data, runId }: { data: Workspace; runId: string | null }) {
         <Composer data={data} previous={selected && selected.status === 'completed' ? selected : undefined} />
         <div className="inline">
           <h2 className="grow">{runId ? '原分析' : '对话与分析'}</h2>
-          {runId ? <Link to="/ai">返回全部记录</Link> : !!(data.runs.length || data.proposals.length) && <Button kind="quiet" onClick={() => setClear(true)}>清除记录</Button>}
+          {runId ? <Link to="/ai">返回全部记录</Link> : !!(data.runs.length || data.proposals.length || data.suggestions.length) && <Button kind="quiet" onClick={() => setClear(true)}>清除记录</Button>}
         </div>
         {runId && !selected && <Notice kind="warn">没有找到这次分析，可能已过期或清除。</Notice>}
         {!runs.length && <p className="muted">暂无记录。可以先问“哪些域名经常走兜底线路？”</p>}
@@ -76,8 +76,8 @@ function Diagnosis({ data, runId }: { data: Workspace; runId: string | null }) {
           <Link to="/ai?tab=proposals">全部提案与发布效果</Link>
         </section>
       </div>
-      {clear && <FormDialog title="清除对话和分析？" submit="确认清除" danger onClose={() => setClear(false)} onSubmit={remove}
-        description="对话、结论和分析证据将被清除，未审提案失效。已发布规则、版本来源、已确认策略和已发送到外部的数据不在清除范围。" />}
+      {clear && <FormDialog title="清除记录？" submit="确认清除" danger onClose={() => setClear(false)} onSubmit={remove}
+        description="对话、结论、分析证据和未确认的策略草案将被清除，未审提案失效。已发布规则、版本来源、已确认策略和已发送到外部的数据不在清除范围。" />}
     </div>
   )
 }
