@@ -56,6 +56,20 @@ textarea.input.ai-input { min-height: 90px; font: inherit; }
 .ai-item { display: grid; gap: 4px; text-decoration: none; border-radius: var(--radius); padding: 10px; margin-inline: -10px; }
 .ai-item:hover { background: var(--sunken); }
 .ai-item[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.ai-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+.ai-scope > span { min-width: 0; }
+.ai-impact { display: grid; gap: 10px; padding: 14px; border-radius: var(--radius); background: var(--sunken); }
+.ai-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; }
+.ai-path details { font-size: 14px; }
+.ai-path details[open] { grid-column: 1 / -1; }
+.ai-path summary { color: var(--accent); }
+.ai-conflicts { max-height: 32dvh; overflow: auto; gap: 8px; }
+.ai-conflict summary { font-weight: 600; color: var(--warn); }
+.ai-review :is(details, .ai-impact) p { overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .ai-path { grid-template-columns: minmax(0, 1fr); }
+  .ai-scope { align-items: start; flex-direction: column; }
+}
 .ai-diff { border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; max-height: 46dvh; }
 .ai-diff code { display: block; white-space: pre-wrap; padding: 3px 10px; }
 .ai-diff [data-sign='-'] { background: var(--error-soft); }

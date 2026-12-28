@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { expect, it } from 'vitest'
-import type { Preview, Workspace } from '../lib/ai'
-import { PreviewDetails } from './ai-review'
+import type { Preview, Proposal, Workspace } from '../lib/ai'
+import { PreviewDetails, Proposals } from './ai-review'
 
 const data = {
   devices: [{ id: 'phone', name: '手机' }, { id: 'tv', name: '电视' }],
@@ -21,7 +23,7 @@ it('separates the server diff and observed warnings from simulation and preserve
   expect(html).toContain('- DOMAIN,a.example')
   expect(html).toContain('+ DOMAIN,b.example')
   expect(html).not.toContain('预计改道</span>')
-  expect(html.indexOf('+ DOMAIN,b.example')).toBeLessThan(html.indexOf('模拟去向'))
+  expect(html).toMatch(/<details><summary>[^<]*规则与位置[^<]*<\/summary>.*\+ DOMAIN,b.example/)
   expect(html).not.toContain('<img')
   expect(html).not.toContain(preview.stamp)
 })
@@ -49,4 +51,93 @@ it('shows a static destination change without attributing zero traffic to it', (
   expect(html).toContain('仅静态模拟')
   expect(html).not.toContain('0 B')
   expect(html).not.toContain('预计改道</span>')
+})
+
+const dynamic: Proposal = {
+  id: 'download', title: '下载', manual: true, at: '2026-12-28T00:00:00Z', reason: '慢', risk: '注意范围', source: 'client',
+  status: 'pending', base: 1, policyVersion: 1, scope: { days: 7, allTraffic: false, devices: ['phone'], instances: ['lan'] },
+  changes: [{ action: 'set', match: 'regex', domain: 'example.com', pattern: 'cdn[0-9]+', line: 'direct' }],
+}
+const renderProposal = (p: Proposal) => {
+  const client = new QueryClient()
+  client.setQueryData(['status'], { version: 1, revision: 2, dirty: false })
+  const state = { ...data, version: 1, revision: 2, policy: { ...data.policy, version: 1 }, proposals: [p], settings: { ...data.settings, enabled: false }, runs: [] }
+  return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter><Proposals data={state} id={p.id} /></MemoryRouter></QueryClientProvider>)
+}
+const visible = (html: string) => html.replace(/<\/summary>.*?<\/details>/gs, '').replace(/<[^>]+>/g, '')
+
+it('shows a single dynamic scope and target without selection, fictional origin or handwritten wording, including history', () => {
+  for (const status of ['pending', 'published']) {
+    const html = renderProposal({ ...dynamic, status })
+    expect(html).not.toMatch(/全选|checkbox|手写规则|高速|预览所选/)
+    for (const text of ['动态规则', 'example.com', '正则', '含未来匹配主机', '直连', '注意范围']) expect(visible(html)).toContain(text)
+    expect(html).toContain('cdn[0-9]+')
+  }
+  const manual = renderProposal({ ...dynamic, changes: [{ action: 'manual_move', section: 'old' }] })
+  expect(manual).toContain('修改手写规则')
+  expect(manual).not.toContain('动态规则')
+})
+
+it('starts multiple changes unselected with explicit preview', () => {
+  const html = renderProposal({ ...dynamic, manual: false, changes: ['a', 'b'].map((domain) => ({ action: 'remove', domain })) })
+  expect(html.match(/type="checkbox"/g)).toHaveLength(2)
+  expect(html).not.toMatch(/checked=""|取消全选/)
+  expect(html).toContain('全选')
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*预览所选改动/)
+})
+
+it('does not display a dynamic origin with no historical samples, even when truncated', () => {
+  const result = { ...preview, warnings: null, matchedDomains: 0, routes: null, unknownBytes: 0 }
+  const html = renderToStaticMarkup(<PreviewDetails data={data} preview={result} instances={['lan']} manual dynamic />)
+  expect(visible(html)).toContain('样本已截断')
+  expect(visible(html)).toContain('无历史匹配样本')
+  expect(html).not.toMatch(/高速|预计改道|手写规则|→/)
+})
+
+it('groups by device and both destinations, separates shadowed paths, counts observed domains once and keeps uncertainty visible', () => {
+  const row = { ...route, uncertain: false }
+  const result = { ...preview, matchedDomains: 3, warnings: null, routes: [
+    { ...row, instance: 'lan' }, { ...row, instance: 'wan' }, { ...row, device: 'tv' },
+    { ...route, before: 'slow', domain: 'b.example', bytes: 0 },
+    { ...row, after: 'line-1', domain: 'c.example', shadowed: true, bytes: 0 },
+  ] }
+  const html = renderToStaticMarkup(<PreviewDetails data={data} preview={result} instances={['lan', 'wan']} manual dynamic />)
+  expect(html.match(/class="ai-path"/g)).toHaveLength(4)
+  expect(html.match(/class="ai-impact/g)).toHaveLength(2)
+  for (const text of ['历史匹配域名 · 3', '样本已截断', '不确定', '已遮挡', '高速 → 直连', 'slow → 直连']) expect(visible(html)).toContain(text)
+  for (const text of ['a.example', 'b.example', 'c.example', '家庭', '上游']) expect(html).toContain(text)
+})
+
+it('groups conflicts by kind, device, original rule and line, preserving details and unrelated legacy warnings', () => {
+  const conflict = { kind: 'priority', device: 'phone', rule: 'DOMAIN-SUFFIX,example.com', line: 'line-1', detail: '冲突一' }
+  const conflicts = [conflict, { ...conflict, detail: '冲突二（可能命中）' }, { ...conflict, device: 'tv', detail: '电视冲突' }, { ...conflict, line: 'direct', detail: '直连冲突' },
+    { ...conflict, kind: 'other', detail: '其他冲突' }, { ...conflict, rule: 'DOMAIN,other.example', detail: '其他规则' }]
+  const result = { ...preview, conflicts, warnings: ['冲突一', '旧版警告'] }
+  const html = renderToStaticMarkup(<PreviewDetails data={data} preview={result} instances={['lan']} manual dynamic />)
+  expect(html.match(/<summary>优先级冲突/g)).toHaveLength(5)
+  expect(html).toMatch(/优先级冲突 · 2.*冲突一.*冲突二/)
+  for (const row of conflicts) expect(html.split(row.detail)).toHaveLength(2)
+  expect(visible(html)).toContain('旧版警告')
+  expect(visible(html)).toContain('可能命中')
+})
+
+it('keeps numerous observation lines inspectable without burying risks, or inventing priority conflicts for manual edits', () => {
+  const warnings = ['实际观测 lan / phone / a.example → direct：20 字节', '实际观测 lan / tv / a.example → fast：10 字节', '未知来源，需核对']
+  const conflicts = [{ kind: 'manual_move', device: 'phone', line: 'direct', rule: 'DOMAIN,a.example', detail: '原规则：段顺序 2 → 1' }]
+  const html = renderToStaticMarkup(<PreviewDetails data={data} preview={{ ...preview, conflicts, warnings }} instances={['lan']} manual />)
+  for (const text of warnings) expect(html).toContain(text)
+  expect(visible(html)).not.toContain('实际观测 lan')
+  expect(visible(html)).toContain('未知来源，需核对')
+  expect(visible(html)).toContain('历史匹配域名 · 1')
+  expect(html).not.toContain('优先级冲突')
+  expect(html).toContain('原规则：段顺序 2 → 1')
+})
+
+it('keeps rule positions in disclosure, and distinguishes an exact priority change from editing handwritten content', () => {
+  const moving = renderProposal({ ...dynamic, changes: [{ action: 'manual_move', section: 'old-position', before: 'new-position' }] })
+  expect(visible(moving)).not.toContain('old-position')
+  expect(moving).toContain('old-position')
+  const exact = renderProposal({ ...dynamic, changes: [{ action: 'set', domain: 'cdn.example', line: 'direct' }] })
+  expect(exact).toContain('涉及手写规则优先级')
+  expect(exact).not.toContain('修改手写规则')
 })

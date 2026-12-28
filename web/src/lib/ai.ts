@@ -15,7 +15,10 @@ export interface Run {
   id: string; scope?: Scope; kind?: string; previous?: string; proposal?: string; prompt: string; answer: string; status: string; error: string; at: string; source: string
   steps?: RunStep[]; durationMs?: number
 }
-export interface Change { action: string; domain?: string; line?: string; layer?: string; section?: string; category?: string; before?: string }
+export interface Change {
+  action: string; domain?: string; match?: 'suffix' | 'keyword' | 'regex'; pattern?: string; line?: string
+  layer?: string; section?: string; category?: string; before?: string
+}
 export interface Proposal {
   id: string; title: string; reason: string; risk: string; source: string; status: string; at: string; base: number; manual: boolean
   changes: Change[]; version?: number; feedback?: string; policyVersion: number; scope: Scope; runId?: string; parentId?: string
@@ -26,7 +29,9 @@ export interface Workspace {
 }
 export interface Preview {
   stamp: string; manual: boolean; devices: string[] | null; diff: string[] | null; unknownBytes: number; truncated: boolean; coverage: string; warnings: string[] | null
-  routes: { instance?: string; device: string; domain: string; before: string; after: string; uncertain: boolean; bytes: number }[] | null
+  matchedDomains?: number
+  routes: { instance?: string; device: string; domain: string; before: string; after: string; uncertain: boolean; shadowed?: boolean; bytes: number }[] | null
+  conflicts?: { kind: string; device: string; rule: string; line: string; detail: string }[] | null
 }
 export interface Effect { summary: string; rows: { instance?: string; device: string; domain: string; line: string; before: number; after: number }[] | null }
 
@@ -65,12 +70,19 @@ export function selectGroup(selected: number[], index: number, on: boolean) {
   return on ? [...rest, index].sort((a, b) => a - b) : rest
 }
 
+const isDynamic = (proposal: Proposal) => proposal.changes.some((c) => !!c.match)
+
+export function proposalKind(proposal: Proposal) {
+  if (isDynamic(proposal)) return '动态规则'
+  if (!proposal.manual) return 'AI 专用层'
+  return proposal.changes.some((c) => c.action.startsWith('manual_')) ? '修改手写规则' : '涉及手写规则优先级'
+}
 // Bind to everything the browser can see. Only the server can validate cached inputs via stamp.
 export function previewKey(data: Workspace, proposal: Proposal, revision: number) {
   return {
-    id: proposal.id, manual: proposal.manual, count: proposal.changes.length,
+    id: proposal.id, manual: proposal.manual, dynamic: isDynamic(proposal), count: proposal.changes.length,
     reviewable: proposal.status === 'pending' && data.version > 0 && !data.dirty && revision >= 0 && data.policy.version > 0 && data.policy.version === proposal.policyVersion,
-    context: JSON.stringify([proposal, revision, data.version, data.dirty, data.policy.version, data.settings, data.tokens, data.devices, data.lines, data.instances, data.layer]),
+    context: JSON.stringify([proposal, revision, data.revision, data.version, data.dirty, data.policy, data.settings, data.tokens, data.devices, data.lines, data.instances, data.layer]),
   }
 }
 export interface Review { key: ReturnType<typeof previewKey>; selected: number[]; preview: Preview }
@@ -78,6 +90,7 @@ export interface Review { key: ReturnType<typeof previewKey>; selected: number[]
 export function canApprove(review: Review, key: Review['key'], selected: number[], dirty: boolean) {
   const { preview } = review
   if (!key.reviewable || dirty || !preview.stamp || !preview.diff?.length || !preview.devices?.length) return false
+  if (key.dynamic && (key.count !== 1 || !key.manual || !preview.manual)) return false
   if (key.context !== review.key.context || !selected.length || selected.length !== review.selected.length) return false
   return selected.every((n, i) => Number.isInteger(n) && n >= 0 && n < key.count && n === review.selected[i] && (i === 0 || n > selected[i - 1]))
 }
@@ -85,7 +98,8 @@ export function canApprove(review: Review, key: Review['key'], selected: number[
 export function approval(review: Review, key: Review['key'], selected: number[], dirty: boolean, manualConfirmed: boolean) {
   const manual = key.manual || review.preview.manual
   if ((manual && !manualConfirmed) || !canApprove(review, key, selected, dirty)) return null
-  return { action: manual ? 'approve-manual' : 'approve', body: { id: key.id, selected, stamp: review.preview.stamp } }
+  const body = { id: key.id, selected, stamp: review.preview.stamp }
+  return { action: manual ? 'approve-manual' : 'approve', body: key.dynamic ? { ...body, confirmDynamic: true } : body }
 }
 
 export const nameOf = (list: Named[], id: string) => list.find((n) => n.id === id)?.name || id || '未知'

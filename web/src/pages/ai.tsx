@@ -1,7 +1,7 @@
 import { FileCheck2, MessagesSquare, RefreshCw, Send, SlidersHorizontal, Square, Waypoints } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { scopeText, type Policy, type Run, type Workspace } from '../lib/ai'
+import { proposalKind, scopeText, type Policy, type Run, type Workspace } from '../lib/ai'
 import { aiPost, proposalLink, runLink, running, useWorkspace } from '../lib/ai-api'
 import { policyProgress, policyText, readiness, replacesEdits, samePolicy } from '../lib/ai-readiness'
 import { refresh, useAction, useDraft, useStatus } from '../lib/data'
@@ -67,7 +67,7 @@ function Diagnosis({ data, stale, runId, fetching, load }: { data: Workspace; st
   const proposals = <section className="ai-panel stack">
     <header className="inline"><h2 className="grow">待审提案 · {pending.length}</h2><Link to="/ai?tab=proposals">全部提案与发布效果</Link></header>
     {pending.slice(0, 5).map((p) => <Link className="ai-item" key={p.id} to={proposalLink(p.id)}>
-      <strong>{p.title}</strong><span className="hint">{p.manual ? '需单独审批手写规则' : 'AI 专用层'} · {p.changes.length} 组 · {ago(p.at)}</span>
+      <strong>{p.title}</strong><span className="hint">{proposalKind(p)}{p.manual && ' · 单独审批'} · {p.changes.length} 组 · {ago(p.at)}</span>
     </Link>)}
   </section>
   const suggestions = <section className="ai-panel stack">
@@ -151,7 +151,7 @@ function RunCard({ run: r, data, load }: { run: Run; data: Workspace; load: () =
         {r.previous && <Link to={runLink(r.previous)}>上一轮</Link>}
         {r.proposal && <Link to={proposalLink(r.proposal)}>原提案</Link>}
         {r.kind === 'policy' && <Link to="/ai?tab=policy">校准策略</Link>}
-        {data.proposals.filter((p) => p.runId === r.id).map((p) => <Link key={p.id} to={proposalLink(p.id)}>提案：{p.title}</Link>)}
+        {data.proposals.filter((p) => p.runId === r.id).map((p) => <Link key={p.id} to={proposalLink(p.id)}>提案：{p.title} · {proposalKind(p)}</Link>)}
       </div>
     </article>
   )

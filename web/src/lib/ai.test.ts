@@ -3,6 +3,7 @@ import { approval, editSettings, previewKey, selectGroup, settingsBody, workspac
 import { AI_LAYER, copyAIRule, editableLayer } from './layers'
 import { editBinding, policyProgress, readiness, replacesEdits } from './ai-readiness'
 import { stageBindings } from './ai-api'
+import { finishPreview } from './ai-review'
 import { queries } from './data'
 import { dropAllStale, replaceLine, setTargets } from './overlay'
 import type { Config, Layer } from './types'
@@ -26,6 +27,30 @@ describe('proposal approval', () => {
     const selected = selectGroup(selectGroup([0, 1], 1, false), 2, true)
     expect(selectGroup([2], 0, true)).toEqual([0, 2])
     expect(approval(review, key, selected, false, false)).toEqual({ action: 'approve', body: { id: 'p', stamp: 'stamp', selected: [0, 2] } })
+  })
+  it('requires a separate dynamic confirmation and never adds it to a handwritten approval', () => {
+    const selected = [0]
+    for (const match of ['suffix', 'keyword', 'regex'] as const) {
+      const change = { action: 'set', domain: 'example.com', match, pattern: match === 'suffix' ? undefined : 'cdn', line: 'direct' }
+      const dynamic = previewKey(data, { ...proposal, manual: true, changes: [change] }, 12)
+      const result = { key: dynamic, selected, preview: { ...preview, manual: true } }
+      expect(approval(result, dynamic, selected, false, false)).toBeNull()
+      expect(approval(result, dynamic, selected, false, true)).toStrictEqual({ action: 'approve-manual', body: { id: 'p', selected, stamp: 'stamp', confirmDynamic: true } })
+      const mixed = previewKey(data, { ...proposal, manual: true, changes: [change, proposal.changes[0]] }, 12)
+      expect(approval({ ...result, key: mixed }, mixed, selected, false, true)).toBeNull()
+    }
+    const manual = previewKey(data, { ...proposal, manual: true, changes: [{ action: 'manual_move' }] }, 12)
+    expect(approval({ key: manual, selected, preview }, manual, selected, false, true)).toStrictEqual({ action: 'approve-manual', body: { id: 'p', selected, stamp: 'stamp' } })
+  })
+  it('discards late replies even after switching away and back to the same selection and context', () => {
+    const first = { key, selected: [0] }
+    const latest = { key, selected: [0] }
+    const pending = { request: latest }
+    expect(finishPreview(pending, first, { preview })).toBe(pending)
+    const done = finishPreview(pending, latest, { preview })
+    expect(done.review && approval(done.review, key, [0], false, false)).toStrictEqual({ action: 'approve', body: { id: 'p', selected: [0], stamp: 'stamp' } })
+    expect(finishPreview(done, first, { error: 'late failure' })).toBe(done)
+    expect(finishPreview({}, latest, { preview }).review).toBeUndefined()
   })
   it('never downgrades a manual proposal or a manual preview and requires a second confirmation', () => {
     for (const manual of [{ ...review, preview: { ...preview, manual: true } }, { ...review, key: previewKey(data, { ...proposal, manual: true }, 12) }]) {
