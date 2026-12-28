@@ -182,6 +182,27 @@ func (s *Service) Regenerate(ctx context.Context) error {
 	return s.regenerateLocked(ctx)
 }
 
+// A crash may leave a committed version without some or all device outputs.
+// Retry on startup without publishing another version or rotating any links.
+func (s *Service) recoverPublication(ctx context.Context) error {
+	s.generate.Lock()
+	defer s.generate.Unlock()
+	cfg, version, err := s.st.Published()
+	if err != nil || version == 0 {
+		return err
+	}
+	for _, device := range cfg.Devices {
+		out, err := s.st.Output(device.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if out.ConfigVersion != version {
+			return s.regenerateLocked(ctx)
+		}
+	}
+	return nil
+}
+
 // regenerateLocked reads its inputs while holding the lock, so a slow run can
 // never overwrite the result of a newer one.
 func (s *Service) regenerateLocked(ctx context.Context) error {
@@ -498,6 +519,9 @@ func (s *Service) Status() (Status, error) {
 			return st, err
 		}
 		ds.Ready, ds.Error, ds.At, ds.FetchedAt = out.Content != nil, out.Error, out.At, out.FetchedAt
+		if ds.Error == "" && out.ConfigVersion != version {
+			ds.Error = "当前版本尚未生成，可在设置中重试"
+		}
 		ds.Notes = append(ds.Notes, out.Notes...)
 		st.Devices = append(st.Devices, ds)
 	}

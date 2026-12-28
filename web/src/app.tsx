@@ -1,7 +1,7 @@
 import { ChartNoAxesCombined, CloudDownload, ListTree, LogOut, Map, MonitorSmartphone, Settings2, Waypoints } from 'lucide-react'
 import { useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
-import { api, changeDraft, publishDraft, queries, useAction, useDraft, useMe, usePublished, useStatus, useSummary, useView } from './lib/data'
+import { api, publishDraft, queries, refresh, useAction, useDraft, useMe, usePublished, useStatus, useSummary, useView } from './lib/data'
 import { ago, plain, sectionName } from './lib/format'
 import { changeCount } from './lib/overlay'
 import type { DeviceSummary, Me } from './lib/types'
@@ -163,46 +163,48 @@ function PublishBar() {
   const published = usePublished()
   const status = useStatus()
   const [open, setOpen] = useState(false)
+  const summary = useSummary(open)
   const [publish, busy] = useAction(publishDraft)
+  const [discard, discarding] = useAction(async (revision: number) => {
+    await api('POST', '/draft/discard', { revision })
+    await queries.invalidateQueries({ queryKey: ['draft'] })
+    refresh()
+    setOpen(false)
+  })
   if (!draft.data || !published.data || !status.data) return null
   const first = published.data.revision === 0
   const count = first ? 0 : changeCount(published.data.config, draft.data.config)
   if (!count && !status.data.dirty) return null
   const run = async () => {
-    if (await publish()) setOpen(false)
+    if (summary.data && await publish(summary.data)) setOpen(false)
   }
   return (
     <>
       <div className="publish" role="region" aria-label="未发布的改动">
         <div>
           <span className="grow">{first ? '发布后，设备才能拿到订阅' : `${Math.max(1, count)} 处改动，发布后设备才会更新`}</span>
-          <Button onClick={() => setOpen(true)}>看看改了什么</Button>
-          <Button kind="primary" busy={busy} onClick={() => void run()}>发布</Button>
+          <Button kind="primary" onClick={() => setOpen(true)}>查看改动并发布</Button>
         </div>
       </div>
       {open && (
         <Dialog wide title="发布后会有这些变化" onClose={() => setOpen(false)} footer={
           <>
-            {!first && <Button kind="danger" onClick={async () => {
-              const live = published.data.config
-              if (await changeDraft(() => live, '已放弃未发布的改动')) setOpen(false)
-            }}>放弃改动</Button>}
+            {!first && <Button kind="danger" disabled={busy} busy={discarding} onClick={() => void discard(draft.data.revision)}>放弃改动</Button>}
             <span className="grow" />
-            <Button kind="primary" busy={busy} onClick={() => void run()}>发布</Button>
+            <Button kind="primary" disabled={discarding || !summary.isSuccess || summary.isFetching || summary.data.revision !== draft.data.revision} busy={busy} onClick={() => void run()}>发布</Button>
           </>
         }>
-          <Changes />
+          {summary.isSuccess && summary.data.revision === draft.data.revision ? <Changes devices={summary.data.devices ?? []} /> :
+            <Loading error={summary.error ?? (summary.isSuccess && !summary.isFetching ? new Error('草稿已变化，请刷新页面') : null)} retry={() => void summary.refetch()} />}
         </Dialog>
       )}
     </>
   )
 }
 
-function Changes() {
-  const summary = useSummary(true)
-  if (!summary.data) return <Loading error={summary.error} retry={() => void summary.refetch()} />
-  if (!summary.data.length) return <p className="muted">还没有设备。现在可以发布，之后添加设备时需要再发布一次。</p>
-  return summary.data.map((d) => <DeviceChanges key={d.device} d={d} />)
+function Changes({ devices }: { devices: DeviceSummary[] }) {
+  if (!devices.length) return <p className="muted">还没有设备。现在可以发布，之后添加设备时需要再发布一次。</p>
+  return devices.map((d) => <DeviceChanges key={d.device} d={d} />)
 }
 
 function DeviceChanges({ d }: { d: DeviceSummary }) {

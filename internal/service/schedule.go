@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,6 +23,9 @@ const retryAfter = time.Hour
 
 // Run performs due updates until the context ends.
 func (s *Service) Run(ctx context.Context) {
+	if err := s.recoverPublication(ctx); err != nil {
+		s.log.Error("recover publication", "error", err)
+	}
 	timer := time.NewTicker(time.Minute)
 	defer timer.Stop()
 	for {
@@ -188,5 +192,8 @@ func (s *Service) refreshGeoFile(ctx context.Context, g GeoFile, proxy string) e
 	}
 	s.generate.Lock() // not while a config is being checked
 	defer s.generate.Unlock()
-	return os.Rename(file, filepath.Join(s.geoDir, g.Name))
+	if err := os.Rename(file, filepath.Join(s.geoDir, g.Name)); err != nil {
+		return err
+	}
+	return s.st.SetSetting("geo-input:"+g.Name, sha256.Sum256(res.Body))
 }

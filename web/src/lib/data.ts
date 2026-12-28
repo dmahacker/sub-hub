@@ -45,7 +45,8 @@ export const useFeeds = () => get<FeedStatus[]>(['feeds'], '/feeds')
 export const useHistory = () => get<Version[]>(['history'], '/history')
 export const useSettings = () => get<Settings>(['settings'], '/settings')
 export const useGeo = () => get<GeoStatus[]>(['geo'], '/geo')
-export const useSummary = (enabled: boolean) => get<DeviceSummary[]>(['summary'], '/summary', { enabled })
+interface DraftReview { revision: number; stamp: string; devices: DeviceSummary[] }
+export const useSummary = (enabled: boolean) => get<DraftReview>(['summary'], '/draft/review', { enabled })
 /** Without layers the result of all layers is returned. */
 export const useView = (layers?: string[]) =>
   get<View>(['view', layers ?? 'all'], layers ? `/view?layers=${encodeURIComponent(layers.join(','))}` : '/view')
@@ -107,11 +108,10 @@ export function changeDraft(change: (c: Config) => Config, message?: string): Pr
 }
 
 /** Publishes the draft after all pending edits are saved. */
-export function publishDraft(): Promise<void> {
+export function publishDraft({ revision, stamp }: DraftReview): Promise<void> {
   const result = queue.then(async () => {
-    const { revision } = await api<Draft>('GET', '/draft')
     try {
-      const status = await api<Status>('POST', '/publish', { revision })
+      const status = await api<Status>('POST', '/publish', { revision, stamp })
       const failed = status.devices.filter((d) => d.error).map((d) => d.name)
       toast(failed.length ? { text: `已发布，但 ${failed.join('、')} 没有更新，原因见页面顶部`, error: true } : { text: '已发布' })
     } finally {
