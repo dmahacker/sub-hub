@@ -23,14 +23,20 @@ type marker struct {
 	latest bool
 }
 
+type origin struct {
+	marker string
+	at     time.Time
+}
+
 type samples struct {
 	stats.AISampleResult
-	markers map[string]marker
+	markers  map[string]marker
+	versions map[origin]int64
 }
 
 // Reuse the same marker lookup that authorized each origin. Do not re-read a
 // potentially replaced output, or retain the full node and rule snapshots.
-func readSamples(ctx context.Context, db *stats.DB, scope stats.AIScope, w window, domains []string) (samples, error) {
+func readSamples(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, w window, domains []string) (samples, error) {
 	lookup := scope.Lookup
 	markers := map[string]marker{}
 	scope.Lookup = func(id string) (identity.Output, error) {
@@ -41,13 +47,27 @@ func readSamples(ctx context.Context, db *stats.DB, scope stats.AIScope, w windo
 		return o, err
 	}
 	r, err := db.AISamples(ctx, scope, w.from, w.to, domains)
-	return samples{r, markers}, err
+	if err != nil {
+		return samples{}, err
+	}
+	versions := make(map[origin]int64)
+	for _, row := range r.Rows {
+		key := origin{row.Config, row.OriginGeneratedAt}
+		if _, seen := versions[key]; seen || !row.Verified || key.at.IsZero() || key.at.Nanosecond() != 0 {
+			continue
+		}
+		versions[key], err = st.GenerationVersion(key.marker, key.at)
+		if err != nil {
+			return samples{}, err
+		}
+	}
+	return samples{r, markers, versions}, nil
 }
 
 // Regenerating identical content updates the marker's timestamp without
 // replacing existing segments. Only the generation recorded at connection
 // origin distinguishes a same-version refresh from reuse after rollback.
-func (s samples) matches(row stats.AISample, v store.Version, next time.Time, outputs map[string]store.Output) bool {
+func (s samples) matches(row stats.AISample, v store.Version, next time.Time) bool {
 	m, ok := s.markers[row.Config]
 	generated := row.OriginGeneratedAt
 	if !row.Verified || !ok || m.device != row.Device || generated.IsZero() {
@@ -56,13 +76,9 @@ func (s samples) matches(row stats.AISample, v store.Version, next time.Time, ou
 	if generated.Before(v.At) || !generated.Before(s.To) || !next.IsZero() && !generated.Before(next) {
 		return false
 	}
-	// A generation in the publication second might still belong to the
-	// previous version. Only the current output has an explicit version.
-	if generated.Equal(v.At) {
-		o := outputs[row.Device]
-		return m.latest && o.ConfigVersion == v.Version && o.At.Equal(generated)
-	}
-	return true
+	// Time windows alone cannot establish attribution, especially at the
+	// publication second. Missing historical associations stay unknown.
+	return s.versions[origin{row.Config, generated}] == v.Version
 }
 
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

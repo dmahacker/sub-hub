@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS output_identities (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS current_identity ON output_identities(device) WHERE replaced_at IS NULL;
 CREATE INDEX IF NOT EXISTS replaced_identity ON output_identities(replaced_at);
+CREATE TABLE IF NOT EXISTS output_generations (
+	marker TEXT NOT NULL REFERENCES output_identities(id) ON DELETE CASCADE,
+	generated_at INTEGER NOT NULL, config_version INTEGER NOT NULL,
+	PRIMARY KEY (marker, generated_at)
+);
+CREATE INDEX IF NOT EXISTS generation_time ON output_generations(generated_at);
+INSERT OR IGNORE INTO output_generations SELECT id, generated_at, 0 FROM output_identities;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 `

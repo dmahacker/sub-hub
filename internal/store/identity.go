@@ -39,6 +39,17 @@ func (s *Store) IdentityByContent(device, key string) (identity.Output, error) {
 	return scanIdentity(s.db.QueryRow(identityQuery+`i.device = ? AND i.content_key = ?`, unix(time.Now().Add(-identityRetention)), device, key))
 }
 
+// GenerationVersion returns zero for missing, pre-migration or ambiguous
+// origins. A content marker may be reused by more than one publication.
+func (s *Store) GenerationVersion(marker string, at time.Time) (int64, error) {
+	var version int64
+	err := s.db.QueryRow(`SELECT config_version FROM output_generations WHERE marker=? AND generated_at=?`, marker, unix(at)).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return version, err
+}
+
 // SaveOutput publishes the bytes and their attribution snapshot atomically.
 func (s *Store) SaveOutput(o Output, meta identity.Output) error {
 	if meta.ID == "" || meta.ContentKey == "" || meta.Device != o.Device {
@@ -68,8 +79,22 @@ func (s *Store) SaveOutput(o Output, meta identity.Output) error {
 			return err
 		}
 		// A reused ID must still refer to the same device and unmarked bytes.
-		return changed(tx.Exec(`INSERT INTO output_identities (id, device, content_key, generated_at, snapshot) VALUES (?, ?, ?, ?, ?)
+		if err := changed(tx.Exec(`INSERT INTO output_identities (id, device, content_key, generated_at, snapshot) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET replaced_at = NULL, generated_at = excluded.generated_at, snapshot = excluded.snapshot
-			WHERE device = excluded.device AND content_key = excluded.content_key`, meta.ID, o.Device, meta.ContentKey, unix(o.At), string(snapshot)))
+			WHERE device = excluded.device AND content_key = excluded.content_key`, meta.ID, o.Device, meta.ContentKey, unix(o.At), string(snapshot))); err != nil {
+			return err
+		}
+		// Origins have second precision. Never choose a winner if the same
+		// marker was generated for two versions during that second.
+		if _, err := tx.Exec(`INSERT INTO output_generations(marker,generated_at,config_version) VALUES(?,?,?)
+			ON CONFLICT(marker,generated_at) DO UPDATE SET config_version=0
+			WHERE config_version<>excluded.config_version`, meta.ID, unix(o.At), o.ConfigVersion); err != nil {
+			return err
+		}
+		// A long-lived marker may still be in use. Keep its last generation
+		// until the identity itself expires, even if it is older than 35 days.
+		_, err := tx.Exec(`DELETE FROM output_generations WHERE generated_at < ? AND generated_at <
+			(SELECT generated_at FROM output_identities WHERE id=marker)`, unix(o.At.Add(-identityRetention)))
+		return err
 	})
 }

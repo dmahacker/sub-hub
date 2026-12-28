@@ -62,16 +62,12 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 	}
 	end := now.UTC().Truncate(time.Minute)
 	w := window{end.Add(-time.Duration(scope.Days) * 24 * time.Hour), end}
-	s, err := readSamples(ctx, db, scope, w, append(slices.Sorted(maps.Keys(domains)), ""))
+	s, err := readSamples(ctx, db, st, scope, w, append(slices.Sorted(maps.Keys(domains)), ""))
 	if err != nil {
 		return Report{}, err
 	}
 	r.Coverage, r.Truncated = coverage(s.AISampleResult), s.Truncated
 	ids := lineIDs(db, cfg)
-	outputs, err := deliveries(st, result.Devices)
-	if err != nil {
-		return Report{}, err
-	}
 	unknown := map[string]int64{}
 	amounts := make([]map[string]int64, len(r.Routes))
 	for _, row := range s.Rows {
@@ -81,7 +77,7 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 		}
 		bucket := unknown
 		line := ids[row.Line]
-		if relevant && line != "" && s.markers[row.Config].latest && s.matches(row, history[0], time.Time{}, outputs) {
+		if relevant && line != "" && s.markers[row.Config].latest && s.matches(row, history[0], time.Time{}) {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("实际观测 %s / %s / %s → %s：%d 字节", row.Instance, row.Device, row.Domain, line, row.Bytes))
 			route := r.Routes[i]
 			if !route.Uncertain && line == route.Before {

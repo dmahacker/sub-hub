@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"subhub/internal/identity"
 	"subhub/internal/stats"
+	"subhub/internal/store"
 )
 
 type response struct {
@@ -69,6 +71,51 @@ func TestEffect(t *testing.T) {
 		if !fast || !slow {
 			t.Fatalf("wrong comparison for %s: %+v", in.ID, got)
 		}
+	}
+}
+
+func TestEffectReplacedSameSecondGenerations(t *testing.T) {
+	f := setup(t, 1)
+	publish := func(at time.Time, name, line string) stats.Segment {
+		v, err := f.st.Publish(localConfig(line, false), at)
+		check(t, err)
+		f.version = v
+		check(t, f.st.SaveOutput(store.Output{Device: "d", ConfigVersion: v, At: at.Add(time.Millisecond), Content: []byte(name)}, identity.Output{Device: "d", ID: name, ContentKey: name}))
+		return stats.Segment{ID: name, State: "latest", From: at, To: f.now, Config: name, GeneratedAt: at}
+	}
+	parent := publish(f.at.Add(time.Minute), "parent", "fast")
+	child := publish(f.at.Add(4*time.Minute), "child", "slow")
+	version := f.version
+	// Both outputs are replaced. Identical parent content reuses its marker.
+	publish(f.at.Add(7*time.Minute), "parent", "fast")
+	f.version = version
+	f.commit(t, 0,
+		sample(parent, f.at.Add(3*time.Minute), "one.example", "Fast", 17),
+		sample(child, f.at.Add(5*time.Minute), "one.example", "Slow", 19),
+		sample(parent, f.at.Add(5*time.Minute), "one.example", "Fast", 23),
+	)
+	got := f.effect(t, f.db, f.scope(), "one.example")
+	if len(got.Rows) != 2 || got.Rows[0].Before != 17 || got.Rows[0].After != 0 || got.Rows[1].After != 19 {
+		t.Fatalf("lost or misattributed same-second output: %+v", got)
+	}
+}
+
+func TestPreviewAmbiguousSameSecondMarker(t *testing.T) {
+	f := setup(t, 1)
+	at := f.current.GeneratedAt
+	v, err := f.st.Publish(localConfig("slow", false), at)
+	check(t, err)
+	out, err := f.st.Output("d")
+	check(t, err)
+	out.ConfigVersion = v
+	meta, err := f.st.Identity(f.current.Config)
+	check(t, err)
+	check(t, f.st.SaveOutput(out, meta))
+	f.commit(t, 0, sample(f.current, at.Add(time.Minute), "one.example", "Slow", 31))
+	report, err := Preview(t.Context(), f.db, f.st, f.scope(), f.now, simulation())
+	check(t, err)
+	if report.UnknownBytes != 31 || report.Routes[0].Bytes != 0 {
+		t.Fatalf("attributed an ambiguous shared marker: %+v", report)
 	}
 }
 

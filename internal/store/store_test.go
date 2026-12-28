@@ -307,6 +307,48 @@ func TestOutputIdentity(t *testing.T) {
 	}
 }
 
+func TestOutputGenerationHistory(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	at := time.Now().Truncate(time.Second)
+	meta := identity.Output{ID: "shared", ContentKey: "content", Device: "d"}
+	out := Output{Device: "d", At: at, ConfigVersion: 1, Content: []byte("original")}
+	if err := s.SaveOutput(out, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DROP TABLE output_generations`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s = open(t, dir)
+	if got := must[int64](t)(s.GenerationVersion(meta.ID, at)); got != 0 {
+		t.Fatal("inferred pre-migration evidence", got)
+	}
+	out.ConfigVersion = 2
+	if err := s.SaveOutput(out, meta); err != nil {
+		t.Fatal(err)
+	}
+	if got := must[int64](t)(s.GenerationVersion(meta.ID, at)); got != 0 {
+		t.Fatal("old generation became unambiguous after marker reuse", got)
+	}
+	out.At = at.Add(time.Minute)
+	if err := s.SaveOutput(out, meta); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s = open(t, dir)
+	if got := must[int64](t)(s.GenerationVersion(meta.ID, out.At)); got != 2 {
+		t.Fatal("lost generation on restart", got)
+	}
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_generation BEFORE INSERT ON output_generations BEGIN SELECT RAISE(ABORT,'failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	out.Content, out.At = []byte("changed"), at.Add(2*time.Minute)
+	if err := s.SaveOutput(out, meta); err == nil || string(must[Output](t)(s.Output("d")).Content) != "original" {
+		t.Fatal("generation history and output were not atomic")
+	}
+}
+
 func TestBackupCanBeOpened(t *testing.T) {
 	s := open(t, t.TempDir())
 	addSource(t, s, "a", "A")

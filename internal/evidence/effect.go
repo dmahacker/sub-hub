@@ -72,20 +72,20 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 	if ok && len(hosts) > 0 && canSample(db, scope) {
 		scope.Devices, scope.AllTraffic = devices, false
 		names := slices.Sorted(maps.Keys(hosts))
-		a, err := readSamples(ctx, db, scope, pre, names)
+		a, err := readSamples(ctx, db, st, scope, pre, names)
 		if err != nil {
 			return nil, err
 		}
-		b, err := readSamples(ctx, db, scope, post, names)
+		b, err := readSamples(ctx, db, st, scope, post, names)
 		if err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(&summary, "；前后各 %d 分钟：前 %s；后 %s", int(pre.to.Sub(pre.from).Minutes()), coverage(a.AISampleResult), coverage(b.AISampleResult))
-		beforePaths, err := verifiedPaths(a, targets, lineIDs(db, before), parent, v.At, outputs)
+		beforePaths, err := verifiedPaths(a, targets, lineIDs(db, before), parent, v.At)
 		if err != nil {
 			return nil, err
 		}
-		afterPaths, err := verifiedPaths(b, targets, lineIDs(db, after), v, next, outputs)
+		afterPaths, err := verifiedPaths(b, targets, lineIDs(db, after), v, next)
 		if err != nil {
 			return nil, err
 		}
@@ -115,11 +115,11 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 
 type path struct{ instance, device, domain string }
 
-func verifiedPaths(s samples, targets map[string][]string, ids map[string]string, v store.Version, next time.Time, outputs map[string]store.Output) (map[path]map[string]int64, error) {
+func verifiedPaths(s samples, targets map[string][]string, ids map[string]string, v store.Version, next time.Time) (map[path]map[string]int64, error) {
 	paths := map[path]map[string]int64{}
 	for _, row := range s.Rows {
 		line := ids[row.Line]
-		if line == "" || !slices.Contains(targets[row.Device], row.Domain) || !s.matches(row, v, next, outputs) {
+		if line == "" || !slices.Contains(targets[row.Device], row.Domain) || !s.matches(row, v, next) {
 			continue
 		}
 		p := path{row.Instance, row.Device, row.Domain}
