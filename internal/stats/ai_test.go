@@ -108,6 +108,25 @@ func TestAISamplesOriginAndWindows(t *testing.T) {
 	}
 }
 
+func TestAISamplesKeepOriginGenerationsSeparate(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	at := scope.Now.Add(-time.Minute)
+	old := Segment{ID: "A1", Config: "before", State: "old", GeneratedAt: at.Add(-time.Hour), From: at, To: scope.Now}
+	current := old
+	current.ID, current.GeneratedAt, current.State = "A2", at, "latest"
+	rows := []BucketRow{
+		{Minute: at, Observed: current, Origin: old, Domain: "reuse.example", Line: "line", Outbound: "proxy", Download: 13},
+		{Minute: at, Observed: current, Origin: current, Domain: "reuse.example", Line: "line", Outbound: "proxy", Download: 7},
+	}
+	if err := db.Commit(t.Context(), Batch{InstanceID: scope.Instances[0], Generation: 1, Sequence: 2, Rows: rows}); err != nil {
+		t.Fatal(err)
+	}
+	got := dbMust[AISampleResult](t)(db.AISamples(t.Context(), scope, at, scope.Now, []string{"reuse.example"}))
+	if len(got.Rows) != 2 || got.Rows[0].Bytes != 13 || got.Rows[1].Bytes != 7 || !got.Rows[0].OriginGeneratedAt.Equal(old.GeneratedAt) || !got.Rows[1].OriginGeneratedAt.Equal(current.GeneratedAt) {
+		t.Fatalf("merged distinct origin generations: %+v", got.Rows)
+	}
+}
+
 func TestAIQuerySafeDrilldown(t *testing.T) {
 	db, scope, second := aiFixture(t)
 	run := func(q Query) aiQueryResult {

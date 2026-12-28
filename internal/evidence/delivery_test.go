@@ -18,10 +18,10 @@ func TestDelivery(t *testing.T) {
 		want, reject string
 	}{
 		{"missing", store.Output{}, time.Time{}, "待生成", "已生成"},
-		{"stale fetch", store.Output{ConfigVersion: 2, At: at, FetchedAt: old}, time.Time{}, "已生成", "已拉取"},
-		{"ambiguous fetch", store.Output{ConfigVersion: 2, At: at, FetchedAt: at}, time.Time{}, "已生成", "已拉取"},
-		{"fetched", store.Output{ConfigVersion: 2, At: at, FetchedAt: later}, time.Time{}, "已拉取", "已采用"},
-		{"failed", store.Output{ConfigVersion: 1, At: old, CheckedAt: at, Error: "secret", FetchedAt: later}, time.Time{}, "生成失败", "已拉取"},
+		{"stale fetch", store.Output{ConfigVersion: 2, At: at, FetchedAt: old}, time.Time{}, "已生成", "收到订阅请求"},
+		{"ambiguous fetch", store.Output{ConfigVersion: 2, At: at, FetchedAt: at}, time.Time{}, "已生成", "收到订阅请求"},
+		{"subscription request including HEAD", store.Output{ConfigVersion: 2, At: at, FetchedAt: later}, time.Time{}, "收到订阅请求", "已拉取"},
+		{"failed", store.Output{ConfigVersion: 1, At: old, CheckedAt: at, Error: "secret", FetchedAt: later}, time.Time{}, "生成失败", "收到订阅请求"},
 		{"stale failure", store.Output{ConfigVersion: 1, At: old, CheckedAt: old, Error: "secret"}, time.Time{}, "待生成", "生成失败"},
 		{"failed later version", store.Output{ConfigVersion: 2, At: at, CheckedAt: later, Error: "secret"}, later, "已生成", "生成失败"},
 		{"superseded", store.Output{ConfigVersion: 3, At: later}, later, "未知", "已生成"},

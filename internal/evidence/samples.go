@@ -45,12 +45,15 @@ func readSamples(ctx context.Context, db *stats.DB, scope stats.AIScope, w windo
 	return samples{r, markers}, err
 }
 
-// A marker identifies rendered content, not a publication. Require a matching
-// device and generation inside the version's lifetime. Reused markers whose
-// generation was overwritten cannot substantiate their previous version.
+// A content marker can recur after a rollback. Require the generation
+// captured at connection origin to match the authorized snapshot as well
+// as the publication interval. Missing origin times are inconclusive.
 func (s samples) matches(row stats.AISample, v store.Version, next time.Time, outputs map[string]store.Output) bool {
 	m, ok := s.markers[row.Config]
-	if !row.Verified || !ok || m.device != row.Device || m.generated.Before(v.At) || !m.generated.Before(s.To) || !next.IsZero() && !m.generated.Before(next) {
+	if !row.Verified || !ok || m.device != row.Device || row.OriginGeneratedAt.IsZero() || !row.OriginGeneratedAt.Equal(m.generated) {
+		return false
+	}
+	if m.generated.Before(v.At) || !m.generated.Before(s.To) || !next.IsZero() && !m.generated.Before(next) {
 		return false
 	}
 	// A generation in the publication second might still belong to the
@@ -64,11 +67,11 @@ func (s samples) matches(row stats.AISample, v store.Version, next time.Time, ou
 
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-func lineIDs(cfg model.Config) map[string]string {
+func lineIDs(db *stats.DB, cfg model.Config) map[string]string {
 	ids := map[string]string{model.ToDirect: model.ToDirect}
 	for _, line := range cfg.Lines {
 		if safeID.MatchString(line.ID) && line.Name != "" {
-			ids[line.Name] = line.ID
+			ids[db.AILineLabel(line.Name)] = line.ID
 		}
 	}
 	return ids

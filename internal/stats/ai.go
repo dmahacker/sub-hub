@@ -159,16 +159,22 @@ type AISampleResult struct {
 // Config is the original output marker, not a config version. Verified means
 // there is domain and path evidence, not that a client adopted an entire version.
 type AISample struct {
-	Instance string `json:"instance"`
-	Device   string `json:"device"`
-	Domain   string `json:"domain"`
-	Line     string `json:"line"`
-	Config   string `json:"config"`
-	Bytes    int64  `json:"bytes"`
-	Verified bool   `json:"verified"`
+	Instance          string    `json:"instance"`
+	Device            string    `json:"device"`
+	Domain            string    `json:"domain"`
+	Line              string    `json:"line"`
+	Config            string    `json:"config"`
+	OriginGeneratedAt time.Time `json:"-"` // recorded on the connection origin, before any marker reuse
+	Bytes             int64     `json:"bytes"`
+	Verified          bool      `json:"verified"`
 }
 
-// AISamples returns each instance/device/config/domain/path once. An empty
+// AILineLabel maps a configured proxy line name to its AISamples label.
+func (db *DB) AILineLabel(name string) string {
+	return db.aiLabel("line", name)
+}
+
+// AISamples keeps distinct origin generations of a reused marker separate. An empty
 // domain list requests all domains; include "" to also select missing domains
 // alongside specific targets.
 func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, domains []string) (AISampleResult, error) {
@@ -196,10 +202,10 @@ func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, 
 		// snapshots distinct from independently verified paths for this output.
 		rows, err := a.tx.QueryContext(ctx, `SELECT b.instance_id,coalesce(s.config,''),l.domain,
 			CASE l.outbound WHEN 'direct' THEN char(0) WHEN 'proxy' THEN l.line ELSE '' END,
-			coalesce(s.state='modified',0),l.outbound,sum(b.upload)+sum(b.download) AS bytes,
+			coalesce(s.state='modified',0),l.outbound,s.generated_at_ns,sum(b.upload)+sum(b.download) AS bytes,
 			sum(sum(CASE WHEN l.outbound='unknown' THEN b.upload ELSE 0 END)) OVER (),
 			sum(sum(CASE WHEN l.outbound='unknown' THEN b.download ELSE 0 END)) OVER ()`+a.from+`
-			GROUP BY 1,2,3,4,5,6 ORDER BY bytes DESC,1,2,3,4,5,6 LIMIT ?`, append(a.args, aiSampleLimit+1)...)
+			GROUP BY 1,2,3,4,5,6,7 ORDER BY bytes DESC,1,2,3,4,5,6,7 LIMIT ?`, append(a.args, aiSampleLimit+1)...)
 		if err != nil {
 			return err
 		}
@@ -212,8 +218,12 @@ func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, 
 			var row AISample
 			var modified bool
 			var outbound string
-			if err := rows.Scan(&row.Instance, &row.Config, &row.Domain, &row.Line, &modified, &outbound, &row.Bytes, &r.Coverage.Unknown.Upload, &r.Coverage.Unknown.Download); err != nil {
+			var generated sql.NullInt64
+			if err := rows.Scan(&row.Instance, &row.Config, &row.Domain, &row.Line, &modified, &outbound, &generated, &row.Bytes, &r.Coverage.Unknown.Upload, &r.Coverage.Unknown.Download); err != nil {
 				return err
+			}
+			if generated.Valid {
+				row.OriginGeneratedAt = time.Unix(0, generated.Int64).UTC()
 			}
 			row.Device = a.owners[row.Config]
 			row.Domain = hostname(row.Domain)
@@ -223,7 +233,7 @@ func (db *DB) AISamples(ctx context.Context, scope AIScope, from, to time.Time, 
 			case row.Line == DBNotApplicable:
 				row.Line = ""
 			default:
-				row.Line = db.aiLabel("line", row.Line)
+				row.Line = db.AILineLabel(row.Line)
 			}
 			row.Verified = row.Device != "" && row.Domain != "" && row.Line != "" && !modified
 			result.Rows = append(result.Rows, row)

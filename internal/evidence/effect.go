@@ -28,7 +28,7 @@ type effectRow struct {
 }
 
 // Effect compares actual origin paths for the two adjacent publications. A
-// client fetch alone, or traffic continuing on the previous output, isn't proof.
+// subscription request or a connection surviving a version change isn't proof.
 func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIScope, now time.Time, version int64, domains []string) (any, error) {
 	history, err := st.History()
 	if err != nil {
@@ -81,11 +81,11 @@ func Effect(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AISc
 			return nil, err
 		}
 		fmt.Fprintf(&summary, "；前后各 %d 分钟：前 %s；后 %s", int(pre.to.Sub(pre.from).Minutes()), coverage(a.AISampleResult), coverage(b.AISampleResult))
-		beforePaths, err := verifiedPaths(a, targets, lineIDs(before), parent, v.At, outputs)
+		beforePaths, err := verifiedPaths(a, targets, lineIDs(db, before), parent, v.At, outputs)
 		if err != nil {
 			return nil, err
 		}
-		afterPaths, err := verifiedPaths(b, targets, lineIDs(after), v, next, outputs)
+		afterPaths, err := verifiedPaths(b, targets, lineIDs(db, after), v, next, outputs)
 		if err != nil {
 			return nil, err
 		}
