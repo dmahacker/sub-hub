@@ -284,6 +284,7 @@ func (d *historyChanges) list(path string, a, b reflect.Value, rules bool) {
 type historyRoute struct {
 	section, category string
 	target            model.Target
+	conditionalPrefix string
 }
 
 func (s *Service) historyRoutes(cfg model.Config, device string) (map[string]historyRoute, error) {
@@ -304,10 +305,38 @@ func (s *Service) historyRoutes(cfg model.Config, device string) (map[string]his
 		targets[c.Name] = target
 	}
 	first := make(map[string]historyRoute)
+	var keywords []string
+	var conditionalPrefix string
+	// Walk in render order. An exact rule can win only if no earlier
+	// suffix or keyword already matches. Preserve the ordered prefix of
+	// conditions we cannot evaluate (including regex) rather than guessing
+	// that an unfamiliar condition will miss. Unchanged prefixes are safe.
+	shadowed := func(domain string) bool {
+		for name, more := domain, true; more; _, name, more = strings.Cut(name, ".") {
+			if _, ok := first["DOMAIN-SUFFIX,"+name]; ok {
+				return true
+			}
+		}
+		return slices.ContainsFunc(keywords, func(k string) bool { return strings.Contains(domain, k) })
+	}
 	for _, section := range resolved.Sections {
-		route := historyRoute{section.ID, section.Category, targets[section.Category]}
 		for _, rule := range section.Rules {
+			route := historyRoute{section: section.ID, category: section.Category, target: targets[section.Category]}
 			condition := rule.String()
+			switch rule.Type {
+			case "DOMAIN":
+				if shadowed(rule.Value) {
+					continue
+				}
+				condition = "DOMAIN," + rule.Value
+				route.conditionalPrefix = conditionalPrefix
+			case "DOMAIN-SUFFIX":
+				condition = "DOMAIN-SUFFIX," + rule.Value
+			case "DOMAIN-KEYWORD":
+				keywords = append(keywords, rule.Value)
+			default:
+				conditionalPrefix = stampFor(conditionalPrefix, condition, section.ID, section.Category, route.target)
+			}
 			if _, seen := first[condition]; !seen {
 				first[condition] = route
 			}

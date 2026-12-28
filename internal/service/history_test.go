@@ -328,6 +328,28 @@ func TestHistoryUndoCannotShadowLaterRoute(t *testing.T) {
 		later    func(*model.Config)
 		conflict bool
 	}{
+		{name: "suffix shadows added domain", prepare: func(cfg *model.Config) {
+			cfg.Layers[0].Overlay.Sections[0].Rules[0] = "DOMAIN-SUFFIX,example.org"
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{"DOMAIN,download.example.org"}
+		}, conflict: true},
+		{name: "keyword shadows retargeted domain", prepare: func(cfg *model.Config) {
+			cfg.Layers[0].Overlay.Sections[0].Rules[0] = "DOMAIN-KEYWORD,download"
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{"DOMAIN,download.example.org"}
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Categories[0].Target = &model.Target{Kind: model.ToLine, Line: "l2"}
+		}, conflict: true},
+		{name: "uncertain regex before added domain", prepare: func(cfg *model.Config) {
+			cfg.Layers[0].Overlay.Sections[0].Rules[0] = "DOMAIN-REGEX,download.*"
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{"DOMAIN,download.example.org"}
+		}, conflict: true},
+		{name: "newly exposed exact winner", prepare: func(cfg *model.Config) {
+			cfg.Layers[0].Overlay.Sections[0].Rules[0] = "DOMAIN-SUFFIX,example.org"
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{"DOMAIN-KEYWORD,download", "DOMAIN,download.example.org"}
+		}, later: func(cfg *model.Config) {
+			cfg.Layers[1].Overlay.Sections[0].Rules = []string{"DOMAIN,download.example.org"}
+		}, conflict: true},
 		{name: "later section rule", later: func(cfg *model.Config) {
 			b := &cfg.Layers[1].Overlay.Sections[0]
 			b.Rules = append(b.Rules, rule)
