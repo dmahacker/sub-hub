@@ -104,6 +104,12 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 		if q.Limit == 0 {
 			q.Limit = 30
 		}
+		if q.From.IsZero() {
+			q.From = now.Truncate(time.Minute).Add(-time.Duration(min(7, scope.Days)) * 24 * time.Hour)
+		}
+		if err := s.ai.NoteEvidence(a, q.From); err != nil {
+			return nil, err
+		}
 		return s.StatsDB.AIQuery(ctx, scope, now, q)
 	case "list_versions":
 		if toolInput(args, &struct{}{}) != nil {
@@ -173,6 +179,12 @@ func (s *server) callTool(ctx context.Context, a assistant.Access, name string, 
 			return nil, err
 		}
 		if name == "simulate_changes" {
+			if s.StatsDB != nil && len(scope.Instances) > 0 {
+				from := now.Truncate(time.Minute).Add(-time.Duration(scope.Days) * 24 * time.Hour)
+				if err := s.ai.NoteEvidence(a, from); err != nil {
+					return nil, err
+				}
+			}
 			return evidence.Preview(ctx, s.StatsDB, s.Store, scope, now, res)
 		}
 		if !a.Write || policy.Version == 0 || policyCovers(cfg, policy) != nil || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {

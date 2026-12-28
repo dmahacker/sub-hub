@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"subhub/internal/stats"
 )
 
 type aiMap = map[string]any
@@ -161,6 +163,56 @@ func TestAIHistoryRequiresPreview(t *testing.T) {
 	if aiGet(e)["dirty"] != false {
 		t.Fatal("unable to discard")
 	}
+}
+
+func TestAIAnalysisEvidenceWindow(t *testing.T) {
+	db := statsDB(t)
+	e := setup(t, func(o *Options) { o.StatsDB = db; o.StatsManager = &fakeStatsManager{} })
+	e.signIn()
+	e.publish()
+	ctx := t.Context()
+	instance, err := db.CreateInstance(ctx, "router", "ws://router:9090", "controller-private", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := e.now.Truncate(time.Minute).Add(-2 * time.Minute)
+	segment := stats.Segment{ID: "unknown", From: start, To: start.Add(time.Minute)}
+	if err := db.Commit(ctx, stats.Batch{InstanceID: instance.ID, Generation: instance.Generation, Sequence: 1, Rows: []stats.BucketRow{{Minute: start, Observed: segment, Outbound: "direct", Domain: "sample.example", Download: 1024}}}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		msg := aiMap{"role": "assistant", "content": "已分析"}
+		if calls.Add(1) == 1 {
+			msg["tool_calls"] = []any{aiMap{"id": "query", "type": "function", "function": aiMap{"name": "query_traffic", "arguments": `{"groupBy":"domain"}`}}}
+		} else if !strings.Contains(string(body), "sample.example") || strings.Contains(string(body), "controller-private") {
+			t.Error("expected scoped domain without controller secret")
+		}
+		_ = json.NewEncoder(w).Encode(aiMap{"choices": []any{aiMap{"message": msg}}})
+	}))
+	defer llm.Close()
+	aiPost(e, "settings", aiMap{"enabled": true, "model": "fake", "baseUrl": llm.URL, "scope": aiMap{"instances": []string{instance.ID}, "devices": []string{"d1"}, "allTraffic": true, "days": 3}})
+	id := aiPost(e, "run", aiMap{"kind": "analysis"})["id"]
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		r := aiGet(e)["runs"].([]any)[0].(aiMap)
+		if r["status"] == "completed" {
+			e.now = e.now.Add(2 * time.Minute)
+			if e.do("POST", "/api/ai/run", aiMap{"kind": "chat", "previous": id, "prompt": "继续"}).Code < 400 {
+				t.Fatal("expired evidence copied into next run")
+			}
+			e.want(204, e.do("POST", instancesPath+"/"+instance.ID+"/clear", nil))
+			if runs, _ := aiGet(e)["runs"].([]any); len(runs) != 0 {
+				t.Fatal("run kept after clear")
+			}
+			return
+		}
+		if r["status"] == "failed" {
+			t.Fatal(r)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("analysis timed out")
 }
 
 func TestAIStateWithoutCollector(t *testing.T) {
