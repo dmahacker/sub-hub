@@ -19,9 +19,8 @@ func canSample(db *stats.DB, scope stats.AIScope) bool {
 }
 
 type marker struct {
-	device    string
-	generated time.Time
-	latest    bool
+	device string
+	latest bool
 }
 
 type samples struct {
@@ -37,7 +36,7 @@ func readSamples(ctx context.Context, db *stats.DB, scope stats.AIScope, w windo
 	scope.Lookup = func(id string) (identity.Output, error) {
 		o, err := lookup(id)
 		if err == nil && id == o.ID {
-			markers[id] = marker{o.Device, o.GeneratedAt, id == o.LatestID}
+			markers[id] = marker{o.Device, id == o.LatestID}
 		}
 		return o, err
 	}
@@ -45,22 +44,23 @@ func readSamples(ctx context.Context, db *stats.DB, scope stats.AIScope, w windo
 	return samples{r, markers}, err
 }
 
-// A content marker can recur after a rollback. Require the generation
-// captured at connection origin to match the authorized snapshot as well
-// as the publication interval. Missing origin times are inconclusive.
+// Regenerating identical content updates the marker's timestamp without
+// replacing existing segments. Only the generation recorded at connection
+// origin distinguishes a same-version refresh from reuse after rollback.
 func (s samples) matches(row stats.AISample, v store.Version, next time.Time, outputs map[string]store.Output) bool {
 	m, ok := s.markers[row.Config]
-	if !row.Verified || !ok || m.device != row.Device || row.OriginGeneratedAt.IsZero() || !row.OriginGeneratedAt.Equal(m.generated) {
+	generated := row.OriginGeneratedAt
+	if !row.Verified || !ok || m.device != row.Device || generated.IsZero() {
 		return false
 	}
-	if m.generated.Before(v.At) || !m.generated.Before(s.To) || !next.IsZero() && !m.generated.Before(next) {
+	if generated.Before(v.At) || !generated.Before(s.To) || !next.IsZero() && !generated.Before(next) {
 		return false
 	}
 	// A generation in the publication second might still belong to the
 	// previous version. Only the current output has an explicit version.
-	if m.generated.Equal(v.At) {
+	if generated.Equal(v.At) {
 		o := outputs[row.Device]
-		return m.latest && o.ConfigVersion == v.Version && o.At.Equal(m.generated)
+		return m.latest && o.ConfigVersion == v.Version && o.At.Equal(generated)
 	}
 	return true
 }

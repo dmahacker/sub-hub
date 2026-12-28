@@ -127,6 +127,36 @@ func TestPreviewAndEffectReusedMarker(t *testing.T) {
 	}
 }
 
+func TestPreviewAndEffectSameVersionRegeneration(t *testing.T) {
+	f := setup(t, 1)
+	out, err := f.st.Output("d")
+	check(t, err)
+	meta, err := f.st.Identity(f.current.Config)
+	check(t, err)
+	out.At = f.at.Add(2 * time.Minute)
+	check(t, f.st.SaveOutput(out, meta))
+
+	// Identical content keeps the original segment and generation time.
+	// A different origin from the publication second remains ambiguous.
+	tied := f.current
+	tied.ID, tied.GeneratedAt = "boundary", f.at
+	f.commit(t, 0,
+		sample(f.previous, f.at.Add(-time.Minute), "one.example", "Fast", 5),
+		sample(f.current, f.at.Add(time.Minute), "one.example", "Slow", 7),
+		sample(f.current, f.at.Add(3*time.Minute), "one.example", "Slow", 11),
+		sample(tied, f.at.Add(3*time.Minute), "one.example", "Slow", 13),
+	)
+	preview, err := Preview(t.Context(), f.db, f.st, f.scope(), f.now, simulation())
+	check(t, err)
+	if preview.Routes[0].Bytes != 18 || preview.UnknownBytes != 18 {
+		t.Errorf("regenerated preview = %+v", preview)
+	}
+	got := f.effect(t, f.db, f.scope(), "one.example")
+	if len(got.Rows) != 2 || got.Rows[0].Before != 5 || got.Rows[1].Line != "slow" || got.Rows[1].After != 18 {
+		t.Fatalf("regenerated effect = %+v", got)
+	}
+}
+
 func TestPreviewAndEffectLineAliases(t *testing.T) {
 	f := setup(t, 1)
 	at := f.at.Add(5 * time.Minute)
