@@ -16,6 +16,7 @@ import { Problems } from './traffic'
 import { MineTab } from './mine'
 import { Order } from './order'
 import { Board } from './board'
+import { routes } from './overview'
 import { makeEditing } from './editing'
 import { MatchOrigin } from './match'
 import { ManualCopy } from './manual-copy'
@@ -61,6 +62,14 @@ it('lists published scopes, not proposals or a dirty draft, and keeps details re
   expect(stale).toContain('example.org')
   expect(stale).not.toMatch(/视频缓存|查看效果|files.example.net|proposal=p/)
   expect(render(<AIPage />, {}, '/ai?tab=rules')).toContain('还没有已发布的 AI 规则')
+})
+
+it('uses a short heading for historical proposal titles and reserves regex syntax for details', () => {
+  const title = '视频缓存：仅将指定节点改为直连'
+  const html = render(<AIPage />, { ...catalog, proposals: [{ ...catalog.proposals[0], title }] }, '/ai?tab=rules&rule=ai-rule-a')
+  expect(html).toContain('>视频缓存</h3>')
+  expect(html).toContain('仅将指定节点改为直连')
+  expect(html.split('<details')[0]).not.toContain('cdn[0-9]+')
 })
 
 it('filters published rules by line and case-insensitive domain, pattern or proposal', () => {
@@ -167,6 +176,8 @@ it('separates AI management but keeps readable matches and order, including AI-o
     sections: [aiGroup, 'AI-自建'].map((category, i) => ({ category, id: i ? 'other' : 'ai-rule-a', origin: i ? '' : AI_LAYER, changedBy: [], count: 1, url: '' })),
   }
   const e = makeEditing(config, v)
+  const onlyAI = routes({ ...v, categories: [v.categories[0], { name: 'final', target: { kind: 'reject' } }] }, config)
+  expect(onlyAI.find((r) => r.key === 'direct')?.stations).toEqual([])
   const board = render(<Board v={v} e={e} show={aiGroup} />)
   expect(board).toContain('AI-自建')
   expect(board).not.toContain(aiGroup)

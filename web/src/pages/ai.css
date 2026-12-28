@@ -3,6 +3,10 @@
 .ai-rule-filter { display: flex; flex-wrap: wrap; gap: 12px; }
 .ai-rule-filter .input { flex: 1 1 240px; min-width: 0; }
 .ai-rule-filter .select { flex: 0 1 200px; }
+.ai-rule-card h3 { font-size: 17px; }
+.ai-rule-card .tag { white-space: normal; max-width: 100%; }
+.ai-rule-summary { margin-top: 10px; }
+@media (max-width: 540px) { .ai-rule-filter .select { flex-grow: 1; } }
 .ai-columns { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(310px, 1fr); align-items: start; gap: 20px; }
 .ai-columns > * { min-width: 0; }
 .ai-panel { padding: clamp(16px, 2vw, 26px); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }

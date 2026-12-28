@@ -36,6 +36,47 @@ func TestCatalogHistory(t *testing.T) {
 	}
 }
 
+func TestCatalogUndoRollbackAndLegacyBoundary(t *testing.T) {
+	dir := t.TempDir()
+	st := open(t, dir)
+	if err := st.InitAssistant(); err != nil {
+		t.Fatal(err)
+	}
+	config := func(domains ...string) model.Config {
+		l := model.Layer{ID: "subhub-ai-v1"}
+		for _, d := range domains {
+			l.Overlay.Categories = append(l.Overlay.Categories, model.CategoryOp{Op: "add", Name: d, Target: &model.Target{Kind: "direct"}})
+			l.Overlay.Sections = append(l.Overlay.Sections, model.SectionOp{Op: "add", ID: d, Category: d, Rules: []string{`DOMAIN-REGEX,^(?:cdn[0-9]+)\.` + d + `\.test$`}})
+		}
+		return model.Config{Layers: []model.Layer{l}}
+	}
+	publish := func(cfg model.Config, m PublishMeta) int64 {
+		t.Helper()
+		_, base, _ := st.Published()
+		_, rev, _ := st.Draft()
+		fp := must[string](t)(st.InputsFingerprint())
+		return must[int64](t)(st.CommitPublication(cfg, time.Now(), Publication{Base: base, Revision: rev, Inputs: fp, PublishMeta: m}))
+	}
+	x, xy := config("x"), config("x", "y")
+	a := publish(x, PublishMeta{ProposalID: "A"})
+	publish(config(), PublishMeta{ProposalID: "remove"})
+	b := publish(xy, PublishMeta{ProposalID: "B", Source: "mcp:test"})
+	rb := publish(x, PublishMeta{Rollback: a})
+	undo := publish(xy, PublishMeta{Undo: rb})
+	rows := must[[]PublishedRule](t)(st.PublishedRules(xy, undo))
+	if len(rows) != 2 || rows[0].ProposalID != "B" || rows[1].ProposalID != "B" {
+		t.Errorf("undo inherited old provenance: %+v", rows)
+	}
+	// Simulate pre-upgrade history where only x is proven by the retained record.
+	must[sql.Result](t)(st.db.Exec(`DELETE FROM versions WHERE version<3; DROP TABLE ai_rule_origins;
+ INSERT INTO ai_records(id,kind,at,body) VALUES('B','proposal',1,'{"id":"B","status":"published","version":3,"title":"private","changes":[{"action":"set","domain":"x.test","match":"regex","pattern":"cdn[0-9]+","line":"direct"}]}')`))
+	st = open(t, dir)
+	rows = must[[]PublishedRule](t)(st.PublishedRules(xy, b))
+	if len(rows) != 2 || rows[0].ProposalID != "B" || rows[0].Name != "" || rows[1].ProposalID != "" {
+		t.Errorf("unverified legacy origin: %+v", rows)
+	}
+}
+
 func TestHistoryLegacyDatabase(t *testing.T) {
 	dir := t.TempDir()
 	db := must[*sql.DB](t)(sql.Open("sqlite", filepath.Join(dir, FileName)))

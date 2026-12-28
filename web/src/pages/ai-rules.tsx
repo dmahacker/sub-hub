@@ -10,7 +10,7 @@ function scope(r: PublishedRule) {
   switch (r.match) {
     case 'suffix': return '后缀 · 含根域和所有子域'
     case 'keyword': return `仅子域名包含「${r.pattern}」`
-    case 'regex': return `仅子域名匹配正则 ${r.pattern}`
+    case 'regex': return '正则匹配 · 仅部分子域名'
     default: return '仅此域名'
   }
 }
@@ -35,8 +35,10 @@ export function PublishedRules({ data }: { data: Workspace }) {
   const rows = all.map((r) => {
     const candidate = proposals.get(r.proposalId ?? '')
     const p = candidate?.version === r.version ? candidate : undefined
-    const title = r.name || p?.title || r.domain || 'AI 分流规则'
-    return { r, p, title }
+    const [subject, ...rest] = p?.title.split('：') ?? []
+    const title = r.name || subject?.trim() || r.domain || 'AI 分流规则'
+    const summary = r.name ? '' : rest.join('：').trim()
+    return { r, p, title, summary }
   }).filter(({ r, p, title }) => section ? section === r.section :
     (line === '*' || line === r.line) && [title, r.domain, r.rule, r.pattern, p?.title].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
     .sort((a, b) => (b.r.version ?? 0) - (a.r.version ?? 0))
@@ -57,13 +59,14 @@ export function PublishedRules({ data }: { data: Workspace }) {
       </div>}
     </section>
     {!rows.length && <Notice>没有符合条件的规则。{reset}</Notice>}
-    {rows.map(({ r, p, title }) => {
+    {rows.map(({ r, p, title, summary }) => {
       const before = r.previous && labels.get(r.previous)
       const to = labels.get(r.line) || '未知线路'
-      return <article key={r.section} className="ai-panel stack">
+      return <article key={r.section} className="ai-panel ai-rule-card stack">
         <header>
-          <div className="inline"><h3 className="grow">{title}</h3><strong>{before ? `${before} → ${to}` : `走${to}`}</strong></div>
+          <div className="inline"><h3 className="grow">{title}</h3><strong className="tag accent">{before ? `${before} → ${to}` : `走${to}`}</strong></div>
           <p className="hint">{title !== r.domain && r.domain && <><strong>{r.domain}</strong> · </>}{scope(r)}</p>
+          {summary && <p className="small ai-rule-summary">{summary}</p>}
         </header>
         <div className="inline small">
           <span className="muted grow">{[r.at && fullTime(r.at), r.source, r.version && `v${r.version}`].filter(Boolean).join(' · ') || '暂无发布来源'}</span>
@@ -75,6 +78,7 @@ export function PublishedRules({ data }: { data: Workspace }) {
             <code className="ai-prompt">{r.rule}</code>
             {before && <p className="hint">原线路为改动前的配置或审批预览结果，不代表实际流量。</p>}
             {p ? <>
+              {p.title !== title && <p><strong>原提案：</strong>{p.title}</p>}
               <p className="ai-text"><strong>提案依据：</strong>{p.reason || '未提供'}</p>
               {p.changes.length > 1 && <p className="hint">以下观察涵盖同次提案发布的全部规则。</p>}
               <Observation key={p.id} data={data} proposal={p} />

@@ -14,9 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"subhub/internal/aitext"
-
 	"subhub/internal/airuntime"
+	"subhub/internal/aitext"
 	"subhub/internal/aitrace"
 	"subhub/internal/assistant"
 	"subhub/internal/evidence"

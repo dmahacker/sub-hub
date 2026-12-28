@@ -97,20 +97,46 @@ func (s *Store) PublishedRules(cfg model.Config, v int64) ([]PublishedRule, erro
 	return catalog(cfg, saved), nil
 }
 
-func snapshotOrigins(tx *sql.Tx, v, base int64, at time.Time, m PublishMeta, cfg model.Config) error {
-	get := func(n int64) (origins, error) {
-		return readOrigins(tx.QueryRow(`SELECT origins FROM ai_rule_origins WHERE version=?`, n))
-	}
-	if m.Rollback != 0 {
-		base = m.Rollback
-	}
-	prior, err := get(base)
+func loadOrigins(tx *sql.Tx, v int64) (origins, error) {
+	return readOrigins(tx.QueryRow(`SELECT origins FROM ai_rule_origins WHERE version=?`, v))
+}
+
+// Undoing a rollback can change provenance without changing the destination.
+// Restore the parent's origin unless there was a later independent publication.
+func undoOrigins(tx *sql.Tx, undo int64, prior origins) error {
+	undone, err := loadOrigins(tx, undo)
 	if err != nil {
 		return err
 	}
-	var restored origins
-	if m.Undo != 0 {
-		restored, err = readOrigins(tx.QueryRow(`SELECT origins FROM ai_rule_origins WHERE version=(SELECT parent FROM version_meta WHERE version=?)`, m.Undo))
+	parent, err := readOrigins(tx.QueryRow(`SELECT origins FROM ai_rule_origins WHERE version=(SELECT parent FROM version_meta WHERE version=?)`, undo))
+	if err != nil {
+		return err
+	}
+	for id, old := range parent {
+		if prior[id].Version == undone[id].Version {
+			prior[id] = old
+		}
+	}
+	return nil
+}
+
+func snapshotOrigins(tx *sql.Tx, v, base int64, at time.Time, m PublishMeta, cfg model.Config) error {
+	if m.Rollback != 0 {
+		base = m.Rollback
+	}
+	prior, err := loadOrigins(tx, base)
+	if err != nil {
+		return err
+	}
+	if m.Undo != 0 && prior != nil {
+		if err := undoOrigins(tx, m.Undo, prior); err != nil {
+			return err
+		}
+	}
+	var accepted []routing.Change
+	missingParent := base != 0 && prior == nil
+	if m.ProposalID != "" && missingParent {
+		accepted, err = retainedChanges(tx, v, m.ProposalID)
 		if err != nil {
 			return err
 		}
@@ -118,22 +144,58 @@ func snapshotOrigins(tx *sql.Tx, v, base int64, at time.Time, m PublishMeta, cfg
 	next := origins{}
 	for _, r := range catalog(cfg, prior) {
 		o := r.RuleOrigin
-		if prev, ok := prior[r.Section]; !ok || prev.Line != r.Line {
-			if old, ok := restored[r.Section]; ok && old.Line == r.Line {
-				o = old
-			} else if m.ProposalID != "" && (base == 0 || prior != nil) {
-				o.Version, o.At, o.ProposalID = v, &at, m.ProposalID
-				if strings.HasPrefix(m.Source, "mcp:") {
-					o.Source = "MCP"
-				} else if strings.HasPrefix(m.Source, "builtin:") {
-					o.Source = "内置 AI"
-				}
-				o.Previous = prev.Line
+		prev := prior[r.Section]
+		if prev.Line != r.Line && m.ProposalID != "" && (!missingParent || r.in(accepted)) {
+			o.Version, o.At, o.ProposalID = v, &at, m.ProposalID
+			if strings.HasPrefix(m.Source, "mcp:") {
+				o.Source = "MCP"
+			} else if strings.HasPrefix(m.Source, "builtin:") {
+				o.Source = "内置 AI"
 			}
+			o.Previous = prev.Line
 		}
 		next[r.Section] = o
 	}
 	return writeOrigins(tx, v, next)
+}
+
+func (r PublishedRule) matches(c routing.Change) bool {
+	return c.Action == "set" && strings.EqualFold(c.Domain, r.Domain) && c.Match == r.Match && c.Pattern == r.Pattern && c.Line == r.Line
+}
+
+func (r PublishedRule) in(changes []routing.Change) bool {
+	for _, c := range changes {
+		if r.matches(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// Legacy databases may predate assistant storage. Only the accepted subset
+// can establish provenance at the pruning boundary, never a title or pattern alone.
+func retainedChanges(tx *sql.Tx, v int64, id string) ([]routing.Change, error) {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ai_records')`).Scan(&exists); err != nil || !exists {
+		return nil, err
+	}
+	var raw string
+	err := tx.QueryRow(`SELECT body FROM ai_records WHERE id=? AND kind='proposal' AND staged=''`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		ID, Status string
+		Version    int64
+		Changes    []routing.Change
+	}
+	if json.Unmarshal([]byte(raw), &p) != nil || p.Status != "published" || p.ID != id || p.Version != v {
+		return nil, nil
+	}
+	return p.Changes, nil
 }
 
 // Called from the approval guard, in the same transaction as the new version.
@@ -148,7 +210,7 @@ func LabelRules(tx *sql.Tx, v int64, cfg model.Config, changes []routing.Change,
 			continue
 		}
 		for _, c := range changes {
-			if c.Action != "set" || !strings.EqualFold(c.Domain, r.Domain) || c.Match != r.Match || c.Pattern != r.Pattern || c.Line != r.Line {
+			if !r.matches(c) {
 				continue
 			}
 			o := r.RuleOrigin

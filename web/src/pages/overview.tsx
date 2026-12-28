@@ -122,14 +122,14 @@ export interface Route { key: string; name: string; color: string; line?: Line; 
 /** `all` keeps the built-in destinations that nothing uses. */
 export function routes(v: View, c: Config, all = false): Route[] {
   const order = [...new Set([...v.sections.map((s) => s.category), v.final])]
-  const stations = order.map((name) => v.categories.find((x) => x.name === name && x.origin !== AI_LAYER)).filter((x) => !!x)
-  const of = (key: string) => stations.filter((s) => routeOf(s.target, c) === key)
+  const stations = order.map((name) => v.categories.find((x) => x.name === name)).filter((x) => !!x)
+  const of = (key: string) => stations.filter((s) => s.origin !== AI_LAYER && routeOf(s.target, c) === key)
   const list: Route[] = [
     ...c.lines.map((l) => ({ key: l.id, name: l.name, color: l.color, line: l, stations: of(l.id) })),
     { key: 'direct', name: '直连', color: 'direct', stations: of('direct') },
     { key: 'reject', name: '拦截', color: 'reject', stations: of('reject') },
   ]
-  return list.filter((r) => all || r.line || r.stations.length)
+  return list.filter((r) => all || r.line || stations.some((s) => routeOf(s.target, c) === r.key))
 }
 
 export const routeOf = (t: Target, c: Config) => routeId(t, c.defaultLine)
