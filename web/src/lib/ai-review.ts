@@ -34,12 +34,12 @@ export function routeImpact(row: Route, dynamic: boolean) {
 
 export function reviewImpact(preview: Preview, dynamic: boolean) {
   const routes = preview.routes ?? []
-  // Exact previews also include static rows; dynamic previews only return observed hosts.
-  const observed = routes.filter((r) => r.domain && (dynamic || r.bytes > 0))
-  const count = preview.matchedDomains ?? new Set(observed.map((r) => r.domain)).size
+  // Legacy route bytes measure attributed reroutes, not all observed hosts.
+  const attributed = new Set<string>()
   const devices = new Map<string, Route[]>()
   for (const id of preview.devices ?? []) devices.set(id, [])
   for (const row of routes) {
+    if (row.domain && row.bytes > 0 && !row.uncertain && !row.shadowed && row.before !== row.after) attributed.add(row.domain)
     if (!devices.has(row.device)) devices.set(row.device, [])
     devices.get(row.device)!.push(row)
   }
@@ -56,5 +56,5 @@ export function reviewImpact(preview: Preview, dynamic: boolean) {
     if (text.startsWith('实际观测 ') && text.endsWith(' 字节')) observations.push(text)
     else warnings.push(text)
   }
-  return { impacts, count, conflicts, observations, warnings }
+  return { impacts, attributedDomains: attributed.size, conflicts, observations, warnings }
 }

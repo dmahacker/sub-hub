@@ -66,6 +66,17 @@ const renderProposal = (p: Proposal) => {
 }
 const visible = (html: string) => html.replace(/<\/summary>.*?<\/details>/gs, '').replace(/<[^>]+>/g, '')
 
+it('counts only attributed reroutes, not historical matches, for legacy previews with mixed observations', () => {
+  const changed = { ...route, uncertain: false, instance: 'lan' }
+  const unchanged = { ...route, domain: 'b.example', after: route.before, uncertain: false, bytes: 0 }
+  const warnings = ['实际观测 lan / phone / a.example → line-1：1024 字节', '实际观测 lan / phone / b.example → line-1：512 字节']
+  const result = { ...preview, warnings, routes: [changed, unchanged, { ...changed, instance: 'wan' }] }
+  const html = renderToStaticMarkup(<PreviewDetails data={data} preview={result} instances={['lan', 'wan']} manual={false} />)
+  for (const text of warnings) expect(html).toContain(text)
+  expect(visible(html)).not.toContain('历史匹配域名')
+  expect(visible(html)).toContain('已归因改道域名 · 1')
+})
+
 it('shows a single dynamic scope and target without selection, fictional origin or handwritten wording, including history', () => {
   for (const status of ['pending', 'published']) {
     const html = renderProposal({ ...dynamic, status })
@@ -128,7 +139,7 @@ it('keeps numerous observation lines inspectable without burying risks, or inven
   for (const text of warnings) expect(html).toContain(text)
   expect(visible(html)).not.toContain('实际观测 lan')
   expect(visible(html)).toContain('未知来源，需核对')
-  expect(visible(html)).toContain('历史匹配域名 · 1')
+  expect(visible(html)).not.toMatch(/历史匹配域名|已归因改道域名/)
   expect(html).not.toContain('优先级冲突')
   expect(html).toContain('原规则：段顺序 2 → 1')
 })

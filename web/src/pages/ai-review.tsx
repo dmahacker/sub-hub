@@ -239,11 +239,12 @@ function RuleDiff({ data, preview }: { data: Workspace; preview: Preview }) {
 export function PreviewDetails({ data, preview: result, instances, manual, dynamic = false }: {
   data: Workspace; preview: Preview; instances: string[]; manual: boolean; dynamic?: boolean
 }) {
-  const { impacts, count, conflicts, observations, warnings } = reviewImpact(result, dynamic)
+  const { impacts, attributedDomains, conflicts, observations, warnings } = reviewImpact(result, dynamic)
+  const count = result.matchedDomains ?? attributedDomains
   return <div className="stack ai-divider">
     <div className="inline small" role="status">
       <strong>模拟去向</strong>
-      {count > 0 && <span>历史匹配域名 · {count}</span>}
+      {count > 0 && <span>{result.matchedDomains == null ? '已归因改道域名' : '历史匹配域名'} · {count}</span>}
       {result.truncated && <span className="tag warn">样本已截断</span>}
       {instances.length === 1 && result.unknownBytes > 0 && <span className="tag warn">无法判断 {bytes(result.unknownBytes)}</span>}
       <span className="hint">{result.coverage || '没有覆盖率信息'}</span>
