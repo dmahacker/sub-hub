@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"subhub/internal/aitext"
 )
 
 var aiSafeName = regexp.MustCompile(`^[\pL\pN_-]{1,40}$`)
@@ -32,7 +34,7 @@ func (db *DB) aiLabel(dim, raw string) string {
 			return raw
 		}
 	case "category", "line":
-		if aiSafeName.MatchString(raw) && raw != "direct" {
+		if aiSafeName.MatchString(raw) && raw != "direct" && !aitext.Sensitive(raw) {
 			return raw
 		}
 	case "rule":

@@ -193,6 +193,10 @@ func TestAIAnalysisEvidenceWindow(t *testing.T) {
 	e := setup(t, func(o *Options) { o.StatsDB = db; o.StatsManager = &fakeStatsManager{} })
 	e.signIn()
 	e.publish()
+	draft := decode[draftReply](t, e.want(200, e.do("GET", "/api/draft", nil)))
+	draft.Config["lines"].([]any)[0].(aiMap)["name"] = "Bearer PRIVATE"
+	saved := decode[draftReply](t, e.want(200, e.do("PUT", "/api/draft", draft)))
+	e.want(200, e.do("POST", "/api/publish", aiMap{"revision": saved.Revision}))
 	ctx := t.Context()
 	instance, err := db.CreateInstance(ctx, "router", "ws://router:9090", "controller-private", false)
 	if err != nil {
@@ -200,22 +204,43 @@ func TestAIAnalysisEvidenceWindow(t *testing.T) {
 	}
 	start := e.now.Truncate(time.Minute).Add(-2 * time.Minute)
 	segment := stats.Segment{ID: "unknown", From: start, To: start.Add(time.Minute)}
-	if err := db.Commit(ctx, stats.Batch{InstanceID: instance.ID, Generation: instance.Generation, Sequence: 1, Rows: []stats.BucketRow{{Minute: start, Observed: segment, Outbound: "direct", Domain: "sample.example", Download: 1024}}}); err != nil {
+	if err := db.Commit(ctx, stats.Batch{InstanceID: instance.ID, Generation: instance.Generation, Sequence: 1, Rows: []stats.BucketRow{{Minute: start, Observed: segment, Outbound: "proxy", Domain: "sample.example", Line: "sk-PRIVATE", Category: "SK-PRIVATE", Download: 1024}}}); err != nil {
 		t.Fatal(err)
+	}
+	scope := aiMap{"instances": []string{instance.ID}, "devices": []string{"d1"}, "allTraffic": true, "days": 3}
+	call := aiMCP(e, scope)
+	for _, query := range []struct {
+		name string
+		args aiMap
+		want string
+	}{
+		{"get_routing", aiMap{}, "l1"},
+		{"query_traffic", aiMap{"groupBy": "line"}, "line:"},
+		{"query_traffic", aiMap{"groupBy": "category"}, "category:"},
+	} {
+		got := call(query.name, query.args)
+		if strings.Contains(got, "PRIVATE") || !strings.Contains(got, query.want) {
+			t.Errorf("MCP %s did not redact credential labels or dropped the result", query.name)
+		}
 	}
 	var calls atomic.Int32
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		msg := aiMap{"role": "assistant", "content": "已分析"}
 		if calls.Add(1) == 1 {
-			msg["tool_calls"] = []any{aiMap{"id": "query", "type": "function", "function": aiMap{"name": "query_traffic", "arguments": `{"groupBy":"domain"}`}}}
-		} else if !strings.Contains(string(body), "sample.example") || strings.Contains(string(body), "controller-private") {
-			t.Error("expected scoped domain without controller secret")
+			msg["tool_calls"] = []any{
+				aiMap{"id": "query", "type": "function", "function": aiMap{"name": "query_traffic", "arguments": `{"groupBy":"domain"}`}},
+				aiMap{"id": "lines", "type": "function", "function": aiMap{"name": "query_traffic", "arguments": `{"groupBy":"line"}`}},
+				aiMap{"id": "categories", "type": "function", "function": aiMap{"name": "query_traffic", "arguments": `{"groupBy":"category"}`}},
+				aiMap{"id": "routing", "type": "function", "function": aiMap{"name": "get_routing", "arguments": `{}`}},
+			}
+		} else if !strings.Contains(string(body), "sample.example") || strings.Contains(string(body), "controller-private") || strings.Contains(string(body), "PRIVATE") || !strings.Contains(string(body), "line:") || !strings.Contains(string(body), "category:") || !strings.Contains(string(body), "l1") {
+			t.Error("expected scoped domain and aliased labels without credentials in model input")
 		}
 		_ = json.NewEncoder(w).Encode(aiMap{"choices": []any{aiMap{"message": msg}}})
 	}))
 	defer llm.Close()
-	aiPost(e, "settings", aiMap{"enabled": true, "model": "fake", "baseUrl": llm.URL, "scope": aiMap{"instances": []string{instance.ID}, "devices": []string{"d1"}, "allTraffic": true, "days": 3}})
+	aiPost(e, "settings", aiMap{"enabled": true, "model": "fake", "baseUrl": llm.URL, "scope": scope})
 	id := aiPost(e, "run", aiMap{"kind": "analysis"})["id"]
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
 		r := aiGet(e)["runs"].([]any)[0].(aiMap)

@@ -127,6 +127,29 @@ func TestAISamplesKeepOriginGenerationsSeparate(t *testing.T) {
 	}
 }
 
+func TestAIQueryAliasesCredentialLabels(t *testing.T) {
+	db, scope, _ := aiFixture(t)
+	at := scope.Now.Add(-time.Minute)
+	seg := Segment{ID: "credentials", Config: "before", State: "latest", From: at, To: scope.Now}
+	row := BucketRow{Minute: at, Observed: seg, Origin: seg, Domain: "labels.example", Line: "sk-example", Category: "SK-private", Outbound: "proxy", Download: 13}
+	if err := db.Commit(t.Context(), Batch{InstanceID: scope.Instances[0], Generation: 1, Sequence: 2, Rows: []BucketRow{row}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, dim := range []string{"line", "category"} {
+		q := Query{GroupBy: dim, Filters: map[string][]string{"domain": {"v:labels.example"}}}
+		got := dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q)).(aiQueryResult)
+		if len(got.Rows) != 1 || !strings.HasPrefix(got.Rows[0].Label, dim+":") || strings.Contains(strings.ToLower(got.Rows[0].Key), "sk-") {
+			t.Errorf("credential-like %s not aliased: %+v", dim, got.Rows)
+			continue
+		}
+		q.Filters[dim] = []string{got.Rows[0].Key}
+		again := dbMust[any](t)(db.AIQuery(t.Context(), scope, scope.Now, q)).(aiQueryResult)
+		if len(again.Rows) != 1 || again.Rows[0] != got.Rows[0] {
+			t.Fatal("alias drill-down failed")
+		}
+	}
+}
+
 func TestAIQuerySafeDrilldown(t *testing.T) {
 	db, scope, second := aiFixture(t)
 	run := func(q Query) aiQueryResult {

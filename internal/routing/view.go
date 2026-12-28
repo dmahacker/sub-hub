@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"subhub/internal/aitext"
 	"subhub/internal/model"
 	"subhub/internal/rules"
 )
@@ -66,7 +67,7 @@ func View(cfg model.Config, devices []string, resolve Resolve) (any, error) {
 			return nil, errRules
 		}
 		line := lineView{ID: l.ID}
-		if lineLabel.MatchString(l.Name) {
+		if lineLabel.MatchString(l.Name) && !aitext.Sensitive(l.Name) {
 			line.Name = l.Name
 		}
 		out.Lines = append(out.Lines, line)

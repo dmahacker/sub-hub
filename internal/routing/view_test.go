@@ -59,3 +59,14 @@ func TestViewAndExplainAreScopedAndRedacted(t *testing.T) {
 		t.Fatalf("raw resolver error: %v", err)
 	}
 }
+
+func TestViewHidesCredentialLabels(t *testing.T) {
+	cfg := manual()
+	for _, name := range []string{"sk-example", "Bearer PRIVATE", "节点口令 PRIVATE", "API_KEY PRIVATE", strings.Repeat("a", 32)} {
+		cfg.Lines[0].Name = name
+		v, err := View(cfg, []string{"d"}, base())
+		if err != nil || v.(configView).Lines[0].Name != "" || v.(configView).Lines[0].ID != cfg.Lines[0].ID {
+			t.Errorf("unsafe routing label %q: %v", name, err)
+		}
+	}
+}

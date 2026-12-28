@@ -5,12 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"subhub/internal/airuntime"
+	"subhub/internal/aitext"
 	"subhub/internal/assistant"
 	"subhub/internal/model"
 	"subhub/internal/service"
@@ -189,22 +189,13 @@ func modelConfig(cfg assistant.Settings) airuntime.Config {
 	return airuntime.Config{BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: cfg.Model}
 }
 
-// Match links and endpoints as whole tokens, not plain routing domains.
-// Credential values can contain spaces, so hide the rest of that clause.
-var sensitivePolicy = regexp.MustCompile(`(?i)` +
-	`(?:(?:[a-z][a-z0-9+.-]*:)?//|[a-z0-9.-]+\.[a-z]{2,}[/?#]|[^\s，。；]+@)[^\s，。；]*|` +
-	`(?:\d{1,3}\.){3}\d{1,3}|[a-f0-9:]*::[a-f0-9:]+|(?:[a-f0-9]{1,4}:){3,}[a-f0-9:]*|[a-z0-9.-]+:\d{1,5}\b|` +
-	`(?:authorization|bearer|basic|(?:api[-_ ]?)?key|token|password|passwd|pwd|secret|server|密钥|密码|令牌|节点地址|节点口令)["']?(?:\s|[:：=]|是|为)[^\r\n，。；]*|` +
-	`\bsk-[a-z0-9_-]+|[a-z0-9_-]{32,}`)
-
 // Legacy policies may predate validation or refer to removed lines. Only
 // project IDs from the already validated routing inventory.
 func toolPolicy(cfg model.Config, p assistant.Policy) assistant.Policy {
-	redact := func(text string) string { return sensitivePolicy.ReplaceAllString(text, "[已隐藏]") }
-	out := assistant.Policy{Version: p.Version, Global: redact(p.Global), Lines: map[string]string{}}
+	out := assistant.Policy{Version: p.Version, Global: aitext.Redact(p.Global), Lines: map[string]string{}}
 	for _, l := range cfg.Lines {
 		if text, ok := p.Lines[l.ID]; ok {
-			out.Lines[l.ID] = redact(text)
+			out.Lines[l.ID] = aitext.Redact(text)
 		}
 	}
 	return out
@@ -212,14 +203,14 @@ func toolPolicy(cfg model.Config, p assistant.Policy) assistant.Policy {
 
 func policyCovers(cfg model.Config, p assistant.Policy) error {
 	unsafe := errors.New("策略中请勿包含链接、地址或凭据")
-	if sensitivePolicy.MatchString(p.Global) {
+	if aitext.Sensitive(p.Global) {
 		return unsafe
 	}
 	if len(p.Lines) != len(cfg.Lines) {
 		return errors.New("线路已变化，请重新确认策略")
 	}
 	for _, l := range cfg.Lines {
-		if sensitivePolicy.MatchString(p.Lines[l.ID]) {
+		if aitext.Sensitive(p.Lines[l.ID]) {
 			return unsafe
 		}
 		if strings.TrimSpace(p.Lines[l.ID]) == "" {
