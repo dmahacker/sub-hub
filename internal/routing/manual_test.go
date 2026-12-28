@@ -138,3 +138,42 @@ func TestPreviewManualOrderShowsOriginalAndNewPosition(t *testing.T) {
 		t.Fatalf("original rule and order missing: %+v", got)
 	}
 }
+
+func TestPreviewRejectsMixedLocalRulesHiddenByFeed(t *testing.T) {
+	for _, source := range []string{"inline", "rule op", "other section"} {
+		t.Run(source, func(t *testing.T) {
+			cfg := manual()
+			o := &cfg.Layers[0].Overlay
+			const broad = "DOMAIN-SUFFIX,example.org"
+			id := "own:two"
+			switch source {
+			case "inline":
+				o.Sections[1].Rules = append(o.Sections[1].Rules, broad)
+			case "rule op":
+				o.Rules = []model.RuleOp{{Op: "add", Section: id, Rule: broad}}
+			case "other section":
+				id = "own:one"
+				o.Sections[0].Rules = append(o.Sections[0].Rules, broad)
+			}
+			cfg.Layers = append(cfg.Layers, model.Layer{ID: "later", Feed: &model.Feed{URL: "https://SECRET.test"}})
+			cfg.Devices[0].Layers = append(cfg.Devices[0].Layers, "later")
+			resolve := func(c model.Config, enabled []string) (rules.Resolved, error) {
+				c.Layers = slices.Clone(c.Layers)
+				c.Layers[2].Overlay.Rules = []model.RuleOp{{Op: "remove", Section: id, Rule: broad}}
+				return base()(c, enabled)
+			}
+			s, err := load(cfg, cfg.Devices[0], resolve)
+			if err != nil || len(s.Sections) != 2 || len(s.Sections[s.index(id)].Rules) != 1 {
+				t.Fatalf("expected only exact domains after feed: %+v %v", s, err)
+			}
+			layer := ref("layer", "mine")
+			deny(t, cfg, resolve, Change{Action: "manual_target", Layer: layer, Category: ref("category", "local"), Line: "bulk"})
+			move := Change{Action: "manual_move", Layer: layer, Section: ref("section", "own:two"), Before: ref("section", "own:one")}
+			if source == "other section" {
+				preview(t, cfg, resolve, move)
+			} else {
+				deny(t, cfg, resolve, move)
+			}
+		})
+	}
+}

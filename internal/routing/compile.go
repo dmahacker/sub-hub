@@ -45,6 +45,9 @@ func compile(layer *model.Layer, c Change, before []snapshot) (edit, error) {
 		if at < 0 {
 			return edit{}, errChange
 		}
+		if !e.localExact(o) {
+			return edit{}, errUnsafe
+		}
 		err := e.retarget(&o.Categories[at])
 		return e, err
 	}
@@ -62,6 +65,9 @@ func compile(layer *model.Layer, c Change, before []snapshot) (edit, error) {
 	}
 	sec := &o.Sections[at]
 	if c.Action == "manual_move" {
+		if !e.localExact(o) {
+			return edit{}, errUnsafe
+		}
 		for _, s := range before[0].Sections {
 			if ref("section", s.ID) == c.Before && s.ID != e.section {
 				o.Sections = append(o.Sections, model.SectionOp{Op: model.OpMove, ID: e.section, Before: s.ID})
@@ -101,6 +107,36 @@ func compile(layer *model.Layer, c Change, before []snapshot) (edit, error) {
 		return edit{}, errChange
 	}
 	return e, nil
+}
+
+// Check the local definitions as well as the resolved rules in edit.domains:
+// a later feed can temporarily remove a broad rule or a whole section.
+func (e edit) localExact(o *model.Overlay) bool {
+	isExact := func(text string) bool {
+		r, err := rules.ParseRule(text)
+		return err == nil && exactDomain(r)
+	}
+	sections := make(map[string]bool)
+	for _, sec := range o.Sections {
+		if sec.Op != model.OpAdd || sec.Category != e.category || e.section != "" && sec.ID != e.section {
+			continue
+		}
+		if sec.URL != "" {
+			return false
+		}
+		sections[sec.ID] = true
+		for _, text := range sec.Rules {
+			if !isExact(text) {
+				return false
+			}
+		}
+	}
+	for _, op := range o.Rules {
+		if sections[op.Section] && op.Op == model.OpAdd && !isExact(op.Rule) {
+			return false
+		}
+	}
+	return len(sections) != 0
 }
 
 func explicit(t model.Target) bool {

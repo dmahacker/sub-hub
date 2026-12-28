@@ -183,7 +183,7 @@ func TestPreviewProtectsManualOriginTargetOrderAndLaterMatches(t *testing.T) {
 }
 
 func TestPreviewRejectsBypassAndMarksUncertainPrefixes(t *testing.T) {
-	for _, text := range []string{"IP-CIDR,192.0.2.0/24,no-resolve", "SRC-IP-CIDR,10.0.0.0/8", "GEOIP,CN", "GEOSITE,cn", "PROCESS-NAME,SECRET", "DST-PORT,443", "SRC-PORT,443", "IP-ASN,1"} {
+	for _, text := range []string{"IP-CIDR,192.0.2.0/24,no-resolve", "SRC-IP-CIDR,10.0.0.0/8", "GEOIP,CN", "GEOSITE,cn", "PROCESS-NAME,SECRET", `DOMAIN-REGEX,^unrelated$`, `DOMAIN-REGEX,^d{1, 2}ownload\.`, "DST-PORT,443", "SRC-PORT,443", "IP-ASN,1"} {
 		before := inline("ip", "Sites", text)
 		_, result := preview(t, config(), base(before, inline("match", "Sites", "DOMAIN,"+host)), set(host))
 		if !result.Routes[0].Uncertain || strings.Contains(encoded(t, result), "SECRET") {
@@ -192,13 +192,31 @@ func TestPreviewRejectsBypassAndMarksUncertainPrefixes(t *testing.T) {
 		before.Category = "Ads"
 		deny(t, config(), base(inline("earlier", "Sites", "DOMAIN,"+host), before), set(host))
 	}
-	for _, text := range []string{"DOMAIN," + host, "DOMAIN-SUFFIX,example.org", "DOMAIN-KEYWORD,down", `DOMAIN-REGEX,^download\.`} {
+	for _, text := range []string{"DOMAIN," + host, "DOMAIN-SUFFIX,example.org", "DOMAIN-KEYWORD,down"} {
 		deny(t, config(), base(inline("b", "Ads", text)), set(host))
 		deny(t, config(), base(inline("earlier", "Sites", "DOMAIN,"+host), inline("b", "Ads", text)), set(host))
 	}
 	cfg := config()
 	cfg.Layers[0].Overlay.Categories = []model.CategoryOp{{Op: "set", Name: "Rest", Target: &model.Target{Kind: "reject"}}}
 	deny(t, cfg, base(), set(host))
+}
+
+func TestPreviewRegexIsNeverADefiniteHitOrMiss(t *testing.T) {
+	// Mihomo trims each comma-delimited field (including inside a quantifier)
+	// and uses regexp2. Successful Go regexp compilation cannot prove a miss.
+	for _, text := range []string{`DOMAIN-REGEX,^d{1, 2}ownload\.`, `DOMAIN-REGEX,^download\.`, `DOMAIN-REGEX,^(?=download)`} {
+		t.Run(text, func(t *testing.T) {
+			block := inline("regex", "Ads", text)
+			first := inline("first", "Sites", "DOMAIN,"+host)
+			deny(t, config(), base(first, block), set(host))
+			resolve := base(block, first)
+			next, got := preview(t, config(), resolve, set(host))
+			r, err := resolve(next, next.Devices[0].Layers)
+			if err != nil || r.Sections[0].ID != "regex" || !got.Routes[0].Uncertain {
+				t.Fatalf("regex prefix must retain precedence and uncertainty: %+v %v", got, err)
+			}
+		})
+	}
 }
 
 func TestPreviewAfterPartialAcceptance(t *testing.T) {
