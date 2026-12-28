@@ -16,6 +16,10 @@
 .ai-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ai-prompt { background: var(--sunken); border-radius: var(--radius); padding: 10px 14px; }
 textarea.input.ai-input { min-height: 90px; font: inherit; }
+.ai-run-steps { gap: 8px; }
+.ai-run-step { min-width: 0; border-radius: var(--radius); background: var(--sunken); padding: 10px 14px; }
+.ai-run-step p { margin-top: 4px; }
+.ai-retry-context { min-width: 0; overflow-wrap: anywhere; }
 .ai-columns.ai-review { grid-template-columns: minmax(240px, 1fr) minmax(0, 2.6fr); }
 .ai-index { max-height: 72dvh; overflow-y: auto; gap: 8px; }
 .ai-index h3:not(:first-child) { margin-top: 12px; }
@@ -37,5 +41,5 @@ textarea.input.ai-input { min-height: 90px; font: inherit; }
 }
 @media (max-width: 480px) {
   .ai-tabs button svg { display: none; }
-  .dialog:has(.ai-diff) footer { flex-wrap: wrap; }
+  .dialog:has(.ai-diff, .ai-retry-context) footer { flex-wrap: wrap; }
 }
