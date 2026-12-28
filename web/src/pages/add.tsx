@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { addFile, addServices, categoryOf, GROUPS, searchServices, SERVICES, type Service } from '../lib/catalog'
 import { condition, conditionRules, nameFor, type Kind } from '../lib/conditions'
 import { newId, plain, sectionName, targetLabel } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { addCategory, addRules, enableCategory, enableSection, setTargets } from '../lib/overlay'
 import type { View } from '../lib/types'
 import { Button, Choices, Dialog, Dot, FormDialog, TextField } from '../ui'
@@ -30,7 +31,7 @@ export function AddDialog({ v, e, site, onClose }: { v: View; e: Editing; site?:
   const wanted = name.trim() || suggested
   const there = v.categories.find((x) => x.name === wanted || plain(x.name) === wanted)
   const label = there?.name ?? wanted
-  const taken = tab !== 'services' && (e.c.lines.some((l) => l.name === wanted) || there?.name === v.final)
+  const taken = tab !== 'services' && (e.c.lines.some((l) => l.name === wanted) || there?.name === v.final || there?.origin === AI_LAYER)
   const target = decode(to)
   const submit = () => {
     if (tab === 'services') return e.edit((c, layer) => addServices(c, layer, picked, target, v, e.order), `${picked.map((s) => s.name).join('、')} 改走 ${targetLabel(target, e.c).text}`)

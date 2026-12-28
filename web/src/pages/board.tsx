@@ -6,6 +6,7 @@ import { GripVertical } from 'lucide-react'
 import { useState } from 'react'
 import { useSources } from '../lib/data'
 import { plain, targetLabel } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { setFinal, setTargets } from '../lib/overlay'
 import type { Category, Source, Target, View } from '../lib/types'
 import { Badge } from '../ui'
@@ -54,7 +55,7 @@ export function Board({ v, e, hit, show }: { v: View; e: Editing; hit?: string; 
     )
   }
   const chip = (x: Category) => (
-    <Chip key={x.name} x={x} last={x.name === v.final} changed={changedIn(x, v).length > 0} fixed={e.above.includes(x.targetFrom ?? '')} open={open === x.name} hit={hit === x.name} onOpen={() => setOpen(open === x.name ? '' : x.name)} />
+    <Chip key={x.name} x={x} last={x.name === v.final} changed={changedIn(x, v).length > 0} fixed={x.origin === AI_LAYER || e.above.includes(x.targetFrom ?? '')} open={open === x.name} hit={hit === x.name} onOpen={() => setOpen(open === x.name ? '' : x.name)} />
   )
   const moving = v.categories.find((x) => x.name === dragged)
   const opened = v.categories.find((x) => x.name === open)

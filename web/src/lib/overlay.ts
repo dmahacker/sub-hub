@@ -2,6 +2,10 @@
 // configuration, so undoing means putting the previous one back.
 import type { Config, Overlay, Problem, RuleOp, SectionOp, Target } from './types'
 
+// This module is also executed directly by Node in internal/rules/page_test.go.
+export const AI_LAYER = 'subhub-ai-v1'
+export const aiUsesLine = (c: Config, id: string) => c.layers.some((l) => l.id === AI_LAYER && l.overlay.categories?.some((x) => x.target?.line === id))
+
 export interface Place { before?: string; after?: string }
 
 const categories = (o: Overlay) => o.categories ?? []
@@ -9,6 +13,7 @@ const sections = (o: Overlay) => o.sections ?? []
 const rules = (o: Overlay) => o.rules ?? []
 
 function edit(c: Config, layer: string, change: (o: Overlay) => Overlay): Config {
+  if (layer === AI_LAYER) return c
   return { ...c, layers: c.layers.map((l) => (l.id === layer ? { ...l, overlay: change(l.overlay) } : l)) }
 }
 
@@ -276,6 +281,7 @@ export function setFinal(c: Config, layer: string, final: string, target: Target
 /** Sends everything that uses a line elsewhere, so that it can be deleted.
  * `byDefault` names the categories that only follow the default line. */
 export function replaceLine(c: Config, id: string, target: Target, layer: string, byDefault: string[]): Config {
+  if (aiUsesLine(c, id)) return c
   const others = c.lines.filter((l) => l.id !== id)
   let next: Config = {
     ...c,

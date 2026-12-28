@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, changeDraft, refresh, useAction, useDraft, useFeeds } from '../lib/data'
 import { plain, sectionName } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { dropAllStale } from '../lib/overlay'
 import type { Config, Match, View } from '../lib/types'
 import { Button, Empty, Loading, Notice, PageHeader } from '../ui'
@@ -87,7 +88,7 @@ export function Problems({ v }: { v: View }) {
     }
   })
   const blocking = v.problems.filter((p) => p.blocking)
-  const stale = v.problems.filter((p) => !p.blocking && p.change)
+  const stale = v.problems.filter((p) => !p.blocking && p.change && p.layer !== AI_LAYER)
   if (!blocking.length && !stale.length) return null
   const missing = feeds.data?.filter((f) => !f.cached) ?? []
   return (

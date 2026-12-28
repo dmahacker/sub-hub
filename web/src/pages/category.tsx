@@ -5,6 +5,7 @@ import { Link } from 'react-router'
 import { condition, conditionOf, conditionRules, describeRule, type Condition, type Kind } from '../lib/conditions'
 import { api } from '../lib/data'
 import { layerName, newId, plain, ruleText, targetLabel } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { addRules, disableCategory, removeRule, replaceRule } from '../lib/overlay'
 import type { Category, Fate, Rule, View } from '../lib/types'
 import { Button, Dot, FormDialog, IconButton, Loading, Sheet } from '../ui'
@@ -25,15 +26,15 @@ export function CategorySheet({ x, v, e, onClose }: { x: Category; v: View; e: E
     <Sheet title={name} onClose={onClose} subtitle={<><Dot color={to.color ?? x.target.kind} />走{to.text}</>}>
       {last ? <p className="muted">其他分类都不包含的网站，走这里。把它拖到别的线路，就能改变这些网站的去向。</p> : (
         <>
-          {adding
+          {x.origin === AI_LAYER ? <p className="muted">AI 专用层只读，到“我的规则”复制为人工覆盖。</p> : adding
             ? <ConditionForm submit="添加" onCancel={() => setAdding(false)} onSubmit={(rules) => e.edit((c, layer) => addRules(c, layer, newId('own:'), x.name, rules, e.order), `已添加到 ${name}`)} />
             : <Button onClick={() => setAdding(true)}><Plus size={16} aria-hidden />添加网站</Button>}
           <Contents x={x} e={e} />
-          <footer><Button kind="danger" onClick={() => setDeleting(true)}>删除这个分类</Button></footer>
+          {x.origin !== AI_LAYER && <footer><Button kind="danger" onClick={() => setDeleting(true)}>删除这个分类</Button></footer>}
         </>
       )}
       {changedIn(x, v).length > 0 && (
-        <p className="small muted">你改过这个分类，见 {changedIn(x, v).map((id, i) => <span key={id}>{i > 0 && '、'}<Link to={`/traffic?${new URLSearchParams({ tab: 'mine', layer: id, open: x.name })}`}>{layerName(id, e.c.layers)}</Link></span>)}</p>
+        <p className="small muted">分类改动见 {changedIn(x, v).map((id, i) => <span key={id}>{i > 0 && '、'}<Link to={`/traffic?${new URLSearchParams({ tab: 'mine', layer: id, open: x.name })}`}>{layerName(id, e.c.layers)}</Link></span>)}</p>
       )}
       {deleting && <DeleteDialog x={x} e={e} onDone={onClose} onClose={() => setDeleting(false)} />}
     </Sheet>
@@ -92,9 +93,11 @@ function Contents({ x, e }: { x: Category; e: Editing }) {
           return (
             <li key={text}>
               <span className="grow break">{shown}{note && <span className="muted small"> {note}</span>}{r.now && <span className="warn-text small"> 已归到 {plain(r.now)}</span>}</span>
-              {r.own && <span className="tag">自己加的</span>}
-              {start && <IconButton label={`修改 ${shown}`} onClick={() => setEditing(text)}><Pencil size={14} /></IconButton>}
-              <IconButton label={`删除 ${shown}`} onClick={() => void remove(r, text)}><Trash2 size={14} /></IconButton>
+              {r.origin === AI_LAYER || x.origin === AI_LAYER ? <span className="tag">AI · 只读</span> : <>
+                {r.own && <span className="tag">自己加的</span>}
+                {start && <IconButton label={`修改 ${shown}`} onClick={() => setEditing(text)}><Pencil size={14} /></IconButton>}
+                <IconButton label={`删除 ${shown}`} onClick={() => void remove(r, text)}><Trash2 size={14} /></IconButton>
+              </>}
             </li>
           )
         })}

@@ -5,6 +5,7 @@ import { ChevronRight, GripVertical } from 'lucide-react'
 import { useState } from 'react'
 import { changeDraft, useView } from '../lib/data'
 import { layerName, plain, sectionTitle, targetLabel } from '../lib/format'
+import { AI_LAYER } from '../lib/layers'
 import { disableCategory, moveSections, type Place } from '../lib/overlay'
 import type { Category, Config, Section, View } from '../lib/types'
 import { Button, Dot, IconButton, Loading, Notice, SelectField } from '../ui'
@@ -152,7 +153,7 @@ function Row({ g, last, e, open, onOpen, children }: {
       {open && !last && (
         <div className="sections">
           {children}
-          {!e.readOnly && !e.above.includes(category.origin ?? '') && <div><Button kind="quiet" onClick={() => void e.edit((c, layer) => disableCategory(c, layer, category.name, e.order), `已删除 ${name}`)}>删除整个分类</Button></div>}
+          {!e.readOnly && category.origin !== AI_LAYER && !e.above.includes(category.origin ?? '') && <div><Button kind="quiet" onClick={() => void e.edit((c, layer) => disableCategory(c, layer, category.name, e.order), `已删除 ${name}`)}>删除整个分类</Button></div>}
         </div>
       )}
     </div>

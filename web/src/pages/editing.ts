@@ -1,16 +1,17 @@
 import { changeDraft, queries, refresh, useDraft, useView } from '../lib/data'
-import { addLayer } from '../lib/layers'
+import { addLayer, AI_LAYER, editableLayer } from '../lib/layers'
 import type { Category, Config, Target, View } from '../lib/types'
 import type { Editing } from './sections'
 
 /** Edits go to the topmost layer kept on the page, which the first one creates. */
 export function makeEditing(c: Config, v: View, layers?: string[], target = ''): Editing {
-  const pages = c.layers.filter((l) => !l.feed)
+  const pages = c.layers.filter(editableLayer)
   const layer = pages.some((l) => l.id === target) ? target : (pages.at(-1)?.id ?? '')
   const above = layer ? c.layers.slice(c.layers.findIndex((l) => l.id === layer) + 1).map((l) => l.id) : []
   return {
-    c, layers, layer, readOnly: false, above, order: v.sections.filter((s) => !above.includes(s.origin)).map((s) => s.id),
+    c, layers, layer, readOnly: target === AI_LAYER, above, order: v.sections.filter((s) => s.origin !== AI_LAYER && !above.includes(s.origin)).map((s) => s.id),
     edit: async (change, message, show) => {
+      if (target === AI_LAYER) return false
       if (show) queries.setQueryData<View>(['view', layers ?? 'all'], (old) => old && show(old))
       const ok = await changeDraft((x) => {
         if (x.layers.some((l) => l.id === layer)) return change(x, layer)

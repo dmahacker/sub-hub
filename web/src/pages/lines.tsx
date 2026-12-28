@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { changeDraft, useDraft, usePreview, useSources, useView } from '../lib/data'
 import { COLORS, MODES, newId, plain, REGIONS } from '../lib/format'
+import { aiUsesLine } from '../lib/layers'
 import { replaceLine } from '../lib/overlay'
 import type { Line, LineMode, Source } from '../lib/types'
 import { Badge, Button, Checkbox, Choices, Dot, Empty, FormDialog, IconButton, Loading, More, PageHeader, TextField } from '../ui'
@@ -151,6 +152,8 @@ function DeleteLine({ line, onClose }: { line: Line; onClose: () => void }) {
   const [to, setTo] = useState('')
   const c = draft.data?.config
   if (!c || !view.data) return null
+  if (aiUsesLine(c, line.id)) return <FormDialog title="这条线路还不能删除" submit="知道了" onClose={onClose} onSubmit={async () => true}
+    description={`AI 专用层仍指向“${line.name}”。请先在 AI 工作台审核并发布改道或移除规则的提案。`} />
   const v = view.data
   const users = v.categories.filter((x) => routeOf(x.target, c) === line.id).map((x) => (x.name === v.final ? '其他所有' : plain(x.name)))
   const hidden = c.layers.some((l) => l.overlay.categories?.some((x) => x.target?.line === line.id))
