@@ -39,9 +39,39 @@ func (s Scope) covers(other Scope) bool {
 	return true
 }
 
+func (s Scope) earliest(now time.Time) time.Time {
+	// Stats queries use whole UTC minutes, including the first authorized one.
+	return now.Truncate(time.Minute).Add(-time.Duration(s.Days) * 24 * time.Hour)
+}
+
+func (s Scope) allowsHistory(other Scope, from, at, now time.Time) bool {
+	// Pre-window records cannot establish which evidence was seen.
+	return s.covers(other) && !from.IsZero() && !from.Before(s.earliest(now)) && !from.After(at) && !at.After(now)
+}
+
+// NoteEvidence records the earliest evidence minute before a traffic read.
+// MCP requests have no shared run; their proposals assume the full lookback.
+func (m *Manager) NoteEvidence(a Access, from time.Time) error {
+	return m.st.AssistantTx(func(tx *sql.Tx) error {
+		r, err := m.check(tx, a)
+		if err != nil {
+			return err
+		}
+		now := m.now()
+		if from.IsZero() || from.Before(a.Scope.earliest(now)) || from.After(now) {
+			return errDenied
+		}
+		if r.ID == "" || !from.Before(r.EvidenceFrom) {
+			return nil
+		}
+		r.EvidenceFrom = from.UTC()
+		return updateRecord(tx, r.ID, r)
+	})
+}
+
 func (m *Manager) previous(tx *sql.Tx, scope Scope, id string) (Run, error) {
 	r, err := m.run(tx, id)
-	if err != nil || r.Status != "completed" || !scope.covers(r.Scope) {
+	if err != nil || r.Status != "completed" || !scope.allowsHistory(r.Scope, r.EvidenceFrom, r.At, m.now()) {
 		return Run{}, errDenied
 	}
 	return r, nil
@@ -64,7 +94,7 @@ func (m *Manager) Previous(a Access, id string) (Run, error) {
 
 func (m *Manager) parent(tx *sql.Tx, scope Scope, id string) (Proposal, error) {
 	p, err := m.proposal(tx, id)
-	if err != nil || (p.Status != "pending" && p.Status != "rejected") || !scope.covers(p.Scope) {
+	if err != nil || (p.Status != "pending" && p.Status != "rejected") || !scope.allowsHistory(p.Scope, p.EvidenceFrom, p.At, m.now()) {
 		return Proposal{}, errDenied
 	}
 	return p, nil
@@ -95,6 +125,9 @@ func (m *Manager) start(in Run, scheduled bool) (string, error) {
 	defer m.mu.Unlock()
 	if m.stopped {
 		return "", errDenied
+	}
+	if err := m.reconcile(); err != nil {
+		return "", err
 	}
 	var cfg Settings
 	var r Run
@@ -137,18 +170,24 @@ func (m *Manager) start(in Run, scheduled bool) (string, error) {
 		if m.active != "" {
 			return errors.New("已有 AI 任务在运行")
 		}
+		r = Run{ID: newID(), Kind: in.Kind, Prompt: in.Prompt, Previous: in.Previous, Proposal: in.Proposal,
+			At: now.UTC(), EvidenceFrom: now.UTC(), Source: "builtin:" + cfg.Model, Status: "running", Scope: cfg.Scope}
 		if in.Previous != "" {
-			if _, err := m.previous(tx, cfg.Scope, in.Previous); err != nil {
+			prev, err := m.previous(tx, cfg.Scope, in.Previous)
+			if err != nil {
 				return err
 			}
+			r.EvidenceFrom = prev.EvidenceFrom
 		}
 		if in.Proposal != "" {
-			if _, err := m.parent(tx, cfg.Scope, in.Proposal); err != nil {
+			parent, err := m.parent(tx, cfg.Scope, in.Proposal)
+			if err != nil {
 				return err
 			}
+			if parent.EvidenceFrom.Before(r.EvidenceFrom) {
+				r.EvidenceFrom = parent.EvidenceFrom
+			}
 		}
-		r = Run{ID: newID(), Kind: in.Kind, Prompt: in.Prompt, Previous: in.Previous, Proposal: in.Proposal,
-			At: now.UTC(), Source: "builtin:" + cfg.Model, Status: "running", Scope: cfg.Scope}
 		_, err = insertRecord(tx, "run", r.ID, r.At, r, "", nil)
 		return err
 	})
@@ -163,15 +202,35 @@ func (m *Manager) start(in Run, scheduled bool) (string, error) {
 	m.wg.Go(func() {
 		defer cancel()
 		answer, err := execute(ctx, cfg, a, r)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if err := m.finish(ctx, r.ID, answer, err); err != nil {
-			log.Print("AI 任务结果保存失败")
-		}
-		m.active = ""
-		m.cancel = nil
+		m.finalize(r.ID, func() error { return m.finish(ctx, r.ID, answer, err) })
 	})
 	return r.ID, nil
+}
+
+// Retry only the idempotent result transaction, never the model or tools.
+// Leave the lifecycle lock free during backoff so cancellation can still win.
+func (m *Manager) finalize(id string, finish func() error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	err := finish()
+	for _, delay := range []time.Duration{20 * time.Millisecond, 80 * time.Millisecond} {
+		if err == nil {
+			break
+		}
+		m.mu.Unlock()
+		time.Sleep(delay)
+		m.mu.Lock()
+		err = finish()
+	}
+	m.cancel()
+	m.active = ""
+	m.cancel = nil
+	if err != nil {
+		m.abandoned = id
+		if err := m.reconcile(); err != nil {
+			log.Print("AI 任务结果保存失败，等待恢复")
+		}
+	}
 }
 
 func abort(tx *sql.Tx, id string) error {
@@ -185,13 +244,17 @@ func abort(tx *sql.Tx, id string) error {
 func (m *Manager) Cancel(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if id == "" || id != m.active {
+	if id == "" || (id != m.active && id != m.abandoned) {
 		return errStale
 	}
 	if err := m.st.AssistantTx(func(tx *sql.Tx) error { return abort(tx, id) }); err != nil {
 		return err
 	}
-	m.cancel()
+	if id == m.abandoned {
+		m.abandoned = ""
+	} else {
+		m.cancel()
+	}
 	return nil
 }
 
@@ -229,7 +292,10 @@ func (m *Manager) finish(ctx context.Context, id, answer string, execErr error) 
 					return err
 				}
 			}
-			if _, err := tx.Exec(`UPDATE ai_records SET staged='' WHERE staged=?`, id); err != nil {
+			// Include reads made after the first submission, even for deduped retries.
+			if _, err := tx.Exec(`UPDATE ai_records SET staged='',
+ body=CASE WHEN kind='proposal' THEN json_set(body,'$.evidenceFrom',?) ELSE body END
+ WHERE staged=?`, r.EvidenceFrom.Format(time.RFC3339Nano), id); err != nil {
 				return err
 			}
 		}
