@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -50,11 +51,15 @@ type CoverageSpan struct {
 }
 
 type DB struct {
-	db   *sql.DB
-	path string
+	db         *sql.DB
+	path       string
+	aiAliasKey []byte
 }
 
 const dbSchema = `
+CREATE TABLE IF NOT EXISTS ai_alias_key (
+	id INTEGER PRIMARY KEY CHECK(id=1), key BLOB NOT NULL CHECK(length(key)=32)
+) STRICT;
 CREATE TABLE IF NOT EXISTS instances (
 	id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, secret TEXT NOT NULL,
 	enabled INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
@@ -126,20 +131,30 @@ func Open(dir string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := dbInit(db); err != nil {
+	traffic := &DB{db: db, path: path}
+	if err := traffic.init(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	return &DB{db: db, path: path}, nil
+	return traffic, nil
 }
 
-func dbInit(db *sql.DB) error {
-	tx, err := db.Begin()
+func (db *DB) init() error {
+	tx, err := db.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(dbSchema); err != nil {
+		return err
+	}
+	// The per-database key survives restarts but stays out of config backups.
+	var key [32]byte
+	rand.Read(key[:])
+	if _, err := tx.Exec(`INSERT INTO ai_alias_key(id,key) VALUES(1,?) ON CONFLICT(id) DO NOTHING`, key[:]); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`SELECT key FROM ai_alias_key WHERE id=1`).Scan(&db.aiAliasKey); err != nil {
 		return err
 	}
 	var hasMode bool
