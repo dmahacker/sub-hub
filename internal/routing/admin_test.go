@@ -59,6 +59,22 @@ func TestAdminPreviewRetargetShowsOriginalDestinationEvenWhenMasked(t *testing.T
 	if got.Routes[0].After != "fast" || !strings.Contains(strings.Join(got.Diff, " "), "→ bulk") || len(got.Warnings) != 2 || !strings.Contains(got.Warnings[1], "→ direct") {
 		t.Fatalf("expected original direct rule, new bulk target and unchanged first hit: %+v", got)
 	}
+	for _, edit := range []string{"- 第 1 层 · 第 1 项分类去向 → direct", "+ 第 1 层 · 第 1 项分类去向 → bulk"} {
+		if !strings.Contains(strings.Join(got.Diff, "\n"), edit) {
+			t.Errorf("missing actual category operation %q: %v", edit, got.Diff)
+		}
+	}
+	if len(got.Routes) != 1 {
+		t.Fatalf("duplicate rules must not duplicate simulated traffic: %+v", got.Routes)
+	}
+	for _, position := range []int{2, 3} {
+		for sign, line := range map[string]string{"-": "direct", "+": "bulk"} {
+			want := fmt.Sprintf("%s d · 第 %d 段 DOMAIN,%s → %s", sign, position, host, line)
+			if !strings.Contains(strings.Join(got.Diff, "\n"), want) {
+				t.Errorf("missing retargeted section %q: %v", want, got.Diff)
+			}
+		}
+	}
 }
 
 func TestAdminPreviewDiffDescribesEditedRulesNotOpaqueReferences(t *testing.T) {

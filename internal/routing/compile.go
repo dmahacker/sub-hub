@@ -22,6 +22,8 @@ func ref(kind, value string) string {
 type edit struct {
 	Change
 	layer, section, category string
+	categoryIndex            int
+	localSections            map[string]bool
 	diff                     []string
 }
 
@@ -48,6 +50,7 @@ func compile(layer *model.Layer, c Change, before []snapshot) (edit, error) {
 		if !e.localExact(o) {
 			return edit{}, errUnsafe
 		}
+		e.categoryIndex = at
 		err := e.retarget(&o.Categories[at])
 		return e, err
 	}
@@ -111,7 +114,7 @@ func compile(layer *model.Layer, c Change, before []snapshot) (edit, error) {
 
 // Check the local definitions as well as the resolved rules in edit.domains:
 // a later feed can temporarily remove a broad rule or a whole section.
-func (e edit) localExact(o *model.Overlay) bool {
+func (e *edit) localExact(o *model.Overlay) bool {
 	isExact := func(text string) bool {
 		r, err := rules.ParseRule(text)
 		return err == nil && exactDomain(r)
@@ -136,6 +139,7 @@ func (e edit) localExact(o *model.Overlay) bool {
 			return false
 		}
 	}
+	e.localSections = sections
 	return len(sections) != 0
 }
 
