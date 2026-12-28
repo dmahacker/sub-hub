@@ -182,7 +182,7 @@ func modelConfig(cfg assistant.Settings) airuntime.Config {
 var sensitivePolicy = regexp.MustCompile(`(?i)` +
 	`(?:(?:[a-z][a-z0-9+.-]*:)?//|[a-z0-9.-]+\.[a-z]{2,}[/?#]|[^\s，。；]+@)[^\s，。；]*|` +
 	`(?:\d{1,3}\.){3}\d{1,3}|[a-f0-9:]*::[a-f0-9:]+|(?:[a-f0-9]{1,4}:){3,}[a-f0-9:]*|[a-z0-9.-]+:\d{1,5}\b|` +
-	`(?:authorization|bearer|basic|(?:api[-_ ]?)?key|token|password|passwd|pwd|secret|server|密钥|密码|令牌)["']?(?:\s|[:：=]|是|为)[^\r\n，。；]*|` +
+	`(?:authorization|bearer|basic|(?:api[-_ ]?)?key|token|password|passwd|pwd|secret|server|密钥|密码|令牌|节点地址|节点口令)["']?(?:\s|[:：=]|是|为)[^\r\n，。；]*|` +
 	`\bsk-[a-z0-9_-]+|[a-z0-9_-]{32,}`)
 
 // Legacy policies may predate validation or refer to removed lines. Only

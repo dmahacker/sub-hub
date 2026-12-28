@@ -311,21 +311,25 @@ func TestAIPolicyProjection(t *testing.T) {
 	for _, unsafe := range []string{
 		"订阅：https://sub.example/get?token=PRIVATE", "Bearer PRIVATE", "密码：PRIVATE", "api_key = PRIVATE",
 		"sk-proj-PRIVATE", "user:PRIVATE@node.example:443", "节点 192.0.2.10:8080", "pwd=PRIVATE", "server: node.example",
+		"节点地址：edge.example.org", "节点口令：PRIVATE",
 	} {
 		w := e.do("POST", "/api/ai/policy", aiMap{"global": safe, "lines": aiMap{"l1": unsafe}})
-		if w.Code != 400 || strings.Contains(w.Body.String(), "PRIVATE") {
+		if w.Code != 400 || strings.Contains(w.Body.String(), "PRIVATE") || strings.Contains(w.Body.String(), "edge.example.org") {
 			t.Errorf("unsafe policy accepted or echoed: %s (%d)", unsafe, w.Code)
 		}
 	}
 	// Old databases may contain text confirmed before these checks existed.
 	if err := e.st.AssistantTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE ai_control SET policy=?`, `{"version":1,"global":"https://PRIVATE.example/sub?token=PRIVATE 下载 cdn.example.com 走直连","lines":{"l1":"视频优先；password=PRIVATE","https://PRIVATE.example":"旧线路"}}`)
+		_, err := tx.Exec(`UPDATE ai_control SET policy=?`, `{"version":1,
+			"global":"节点地址：edge.example.org；https://PRIVATE.example/sub?token=PRIVATE 下载 cdn.example.com 走直连",
+			"lines":{"l1":"节点口令：PRIVATE；视频优先；password=PRIVATE","https://PRIVATE.example":"旧线路"}}`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	got := call("get_routing", aiMap{})
-	if strings.Contains(got, "PRIVATE") || !strings.Contains(got, "下载 cdn.example.com 走直连") || !strings.Contains(got, "视频优先") {
+	if strings.Contains(got, "PRIVATE") || strings.Contains(got, "edge.example.org") ||
+		!strings.Contains(got, "下载 cdn.example.com 走直连") || !strings.Contains(got, "视频优先") {
 		t.Errorf("unsafe or over-redacted legacy policy: %s", got)
 	}
 	aiPost(e, "policy", aiMap{"version": 1, "global": safe, "lines": aiMap{"l1": "视频优先"}})
