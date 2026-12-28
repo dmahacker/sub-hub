@@ -20,6 +20,8 @@ type Resolve func(model.Config, []string) (rules.Resolved, error)
 type Change struct {
 	Action   string `json:"action"`
 	Domain   string `json:"domain,omitempty"`
+	Match    string `json:"match,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
 	Line     string `json:"line,omitempty"`
 	Layer    string `json:"layer,omitempty"`
 	Section  string `json:"section,omitempty"`
@@ -101,6 +103,10 @@ func checkChanges(cfg model.Config, changes []Change) (int, error) {
 	layer := LayerID
 	seen := map[string]bool{}
 	for _, c := range changes {
+		// Never interpret a dynamic scope as an exact or manual edit.
+		if c.Match != "" || c.Pattern != "" {
+			return -1, errChange
+		}
 		if strings.HasPrefix(c.Action, "manual_") {
 			if len(changes) != 1 {
 				return -1, ErrManualBatch
