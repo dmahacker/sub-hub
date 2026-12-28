@@ -1,0 +1,204 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"subhub/internal/airuntime"
+	"subhub/internal/assistant"
+	"subhub/internal/evidence"
+	"subhub/internal/routing"
+	"subhub/internal/stats"
+)
+
+type schema = map[string]any
+
+func aiTools(write bool) []airuntime.Tool {
+	text := schema{"type": "string"}
+	number := schema{"type": "integer"}
+	list := schema{"type": "array", "items": text}
+	object := func(props schema, required ...string) schema {
+		o := schema{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			o["required"] = required
+		}
+		return o
+	}
+	changes := schema{"type": "array", "minItems": 1, "maxItems": 32, "items": object(schema{
+		"action": schema{"type": "string", "enum": []string{"set", "remove", "manual_add", "manual_remove", "manual_target", "manual_move"}},
+		"domain": text, "line": text, "layer": text, "section": text, "before": text, "category": text}, "action")}
+	tools := []airuntime.Tool{
+		{Name: "get_routing", Description: "读取已发布线路、所授权设备的规则和确认的策略。使用此处的引用，勿猜测标识。", InputSchema: object(schema{})},
+		{Name: "query_traffic", Description: "按时间等维度分组查询授权内统计；默认近7天，from/to 为整分钟 RFC3339，filters 使用行 key。", InputSchema: object(schema{"groupBy": schema{"type": "string", "enum": []string{"time", "device", "instance", "domain", "line", "category", "rule", "outbound", "node", "provider", "sourceIP", "config"}}, "instances": list, "from": text, "to": text, "timezone": text, "limit": number, "offset": number, "filters": schema{"type": "object", "additionalProperties": list}}, "groupBy")},
+		{Name: "explain_route", Description: "解释指定订阅设备下完整域名的命中路径。", InputSchema: object(schema{"domain": text, "device": text}, "domain", "device")},
+		{Name: "list_versions", Description: "查询保留的发布版本编号与时间；不返回原始配置。", InputSchema: object(schema{})},
+		{Name: "simulate_changes", Description: "模拟，不能发布。set: domain + line(线路ID或direct)，remove: domain。手写规则每次仅一个操作：manual_add/manual_remove 用 layer,section,domain；manual_target 用 layer=targetLayer,category,line；manual_move 用 layer,section,before。", InputSchema: object(schema{"changes": changes}, "changes")},
+	}
+	if write {
+		tools = append(tools,
+			airuntime.Tool{Name: "suggest_policy", Description: "提议全局策略和每条线路的用途（lines 为线路 ID 到说明的映射），不能自行确认。", InputSchema: object(schema{"global": text, "lines": schema{"type": "object", "additionalProperties": text}}, "global", "lines")},
+			airuntime.Tool{Name: "propose_changes", Description: "提交已模拟的待审分流变更。reason 写明时间窗、证据、策略依据及局限，risk 写明风险。手写规则单独提交。", InputSchema: object(schema{"changes": changes, "title": text, "reason": text, "risk": text}, "changes", "title", "reason", "risk")})
+	}
+	return tools
+}
+
+var errTool = errors.New("工具调用失败：请核对权限、已确认策略、设备、规则及参数")
+
+func toolInput(raw json.RawMessage, v any) error {
+	if len(raw) > 64<<10 || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		return errTool
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return errTool
+	}
+	return nil
+}
+
+func (s *server) trafficScope(scope assistant.Scope, now time.Time) stats.AIScope {
+	return stats.AIScope{Instances: scope.Instances, Devices: scope.Devices, Days: scope.Days, AllTraffic: scope.AllTraffic, Now: now, Lookup: s.Store.Identity}
+}
+
+// The runtime and MCP share exactly this allowlist. No wrapped error, raw
+// configuration, credentials or arbitrary management response leaves here.
+func (s *server) toolCaller(a assistant.Access) airuntime.Call {
+	allowed := aiTools(a.Write)
+	return func(ctx context.Context, name string, args json.RawMessage) (any, error) {
+		if ctx.Err() != nil || s.ai.Check(a) != nil || !slices.ContainsFunc(allowed, func(t airuntime.Tool) bool { return t.Name == name }) {
+			return nil, errTool
+		}
+		value, err := s.callTool(ctx, a, name, args)
+		if err != nil || ctx.Err() != nil || s.ai.Check(a) != nil {
+			return nil, errTool
+		}
+		b, err := json.Marshal(value)
+		if err != nil || len(b) > 256<<10 {
+			return nil, errors.New("工具结果过大，请缩小查询范围")
+		}
+		return value, nil
+	}
+}
+
+func (s *server) callTool(ctx context.Context, a assistant.Access, name string, args json.RawMessage) (any, error) {
+	now := s.Now()
+	scope := s.trafficScope(a.Scope, now)
+	switch name {
+	case "query_traffic":
+		var q stats.Query
+		if toolInput(args, &q) != nil || q.GroupBy == "" {
+			return nil, errTool
+		}
+		if s.StatsDB == nil || len(scope.Instances) == 0 {
+			return schema{"available": false, "message": "无可用统计，仅可静态分析"}, nil
+		}
+		if q.Timezone == "" {
+			q.Timezone = "UTC"
+		}
+		if q.Limit == 0 {
+			q.Limit = 30
+		}
+		return s.StatsDB.AIQuery(ctx, scope, now, q)
+	case "list_versions":
+		if toolInput(args, &struct{}{}) != nil {
+			return nil, errTool
+		}
+		versions, err := s.Service.History()
+		if err != nil {
+			return nil, err
+		}
+		rows := []schema{}
+		for _, v := range versions {
+			rows = append(rows, schema{"version": v.Version, "at": v.At})
+		}
+		return rows, nil
+	}
+	cfg, base, err := s.Service.Published()
+	if err != nil || base == 0 || len(a.Scope.Devices) == 0 {
+		return nil, errTool
+	}
+	policy, err := s.ai.Policy()
+	if err != nil {
+		return nil, err
+	}
+	switch name {
+	case "get_routing":
+		if toolInput(args, &struct{}{}) != nil {
+			return nil, errTool
+		}
+		view, err := routing.View(cfg, a.Scope.Devices, s.Service.AIResolve)
+		if err != nil {
+			return nil, err
+		}
+		return schema{"version": base, "routing": view, "policy": policy, "days": scope.Days, "instances": scope.Instances, "now": now.Truncate(time.Minute)}, nil
+	case "explain_route":
+		var q struct{ Domain, Device string }
+		if toolInput(args, &q) != nil || !slices.Contains(a.Scope.Devices, q.Device) {
+			return nil, errTool
+		}
+		return routing.Explain(cfg, q.Device, q.Domain, s.Service.AIResolve)
+	case "suggest_policy":
+		var in struct {
+			Global string
+			Lines  map[string]string
+		}
+		if !a.Write || toolInput(args, &in) != nil {
+			return nil, errTool
+		}
+		p := assistant.Policy{Global: in.Global, Lines: in.Lines, Version: policy.Version}
+		if err := policyCovers(cfg, p); err != nil {
+			return nil, err
+		}
+		return schema{"pending": true}, s.ai.Suggest(a, p)
+	case "simulate_changes", "propose_changes":
+		var in struct {
+			Title, Reason, Risk string
+			Changes             []routing.Change
+		}
+		if toolInput(args, &in) != nil || len(in.Changes) == 0 || len(in.Changes) > 32 {
+			return nil, errTool
+		}
+		fp, err := s.Store.InputsFingerprint()
+		if err != nil {
+			return nil, err
+		}
+		next, res, err := routing.Preview(cfg, a.Scope.Devices, in.Changes, s.Service.AIResolve)
+		if err != nil {
+			return nil, err
+		}
+		if name == "simulate_changes" {
+			return evidence.Preview(ctx, s.StatsDB, s.Store, scope, now, res)
+		}
+		if !a.Write || policy.Version == 0 || policyCovers(cfg, policy) != nil || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Reason) == "" || strings.TrimSpace(in.Risk) == "" {
+			return nil, errTool
+		}
+		if err = s.Service.CheckAIOutput(ctx, next, res.Devices); err != nil {
+			return nil, err
+		}
+		if !s.inputsUnchanged(base, fp) {
+			return nil, errTool
+		}
+		raw, err := json.Marshal(in.Changes)
+		if err != nil {
+			return nil, err
+		}
+		id, err := s.ai.Submit(a, assistant.Proposal{Base: base, PolicyVersion: policy.Version, Title: in.Title, Reason: in.Reason, Risk: in.Risk, Manual: res.Manual, Changes: raw, Fingerprint: fp})
+		return schema{"pending": true, "id": id, "manual": res.Manual}, err
+	}
+	return nil, errTool
+}
+
+func (s *server) inputsUnchanged(base int64, fp string) bool {
+	_, v, err := s.Service.Published()
+	if err != nil || v != base {
+		return false
+	}
+	current, err := s.Store.InputsFingerprint()
+	return err == nil && current == fp
+}

@@ -27,10 +27,14 @@ type StatsManager interface {
 
 var statsUnavailable = httpError{http.StatusServiceUnavailable, "流量统计暂不可用"}
 
-func (s *server) withStatsManager(h handler) handler {
+func (s *server) hasStatsManager() bool {
 	// A nil *stats.Manager passed through Options isn't a nil interface.
 	m := reflect.ValueOf(s.StatsManager)
-	if s.StatsDB == nil || !m.IsValid() || (m.Kind() == reflect.Pointer && m.IsNil()) {
+	return s.StatsDB != nil && m.IsValid() && (m.Kind() != reflect.Pointer || !m.IsNil())
+}
+
+func (s *server) withStatsManager(h handler) handler {
+	if !s.hasStatsManager() {
 		return func(http.ResponseWriter, *http.Request) error { return statsUnavailable }
 	}
 	return h
@@ -166,11 +170,24 @@ func (s *server) testStatsInstance(w http.ResponseWriter, r *http.Request) error
 }
 
 func (s *server) clearStatsInstance(w http.ResponseWriter, r *http.Request) error {
-	return statsWrite(w, s.StatsManager.Clear(r.Context(), chi.URLParam(r, "id")))
+	return s.eraseInstance(w, r, s.StatsManager.Clear)
 }
 
 func (s *server) deleteStatsInstance(w http.ResponseWriter, r *http.Request) error {
-	return statsWrite(w, s.StatsManager.Delete(r.Context(), chi.URLParam(r, "id")))
+	return s.eraseInstance(w, r, s.StatsManager.Delete)
+}
+
+func (s *server) eraseInstance(w http.ResponseWriter, r *http.Request, erase func(context.Context, string) error) error {
+	id := chi.URLParam(r, "id")
+	if err := erase(r.Context(), id); err != nil {
+		return statsError(err)
+	}
+	if s.ai != nil {
+		if err := s.ai.ClearInstance(id); err != nil {
+			return httpError{500, "统计已清空，但 AI 记录清理失败，请在 AI 页面清除记录"}
+		}
+	}
+	return statsWrite(w, nil)
 }
 
 func (s *server) statsQuery(w http.ResponseWriter, r *http.Request) error {

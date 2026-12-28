@@ -155,6 +155,7 @@ func serveHTTP(parent context.Context, data string, ln net.Listener, proxies []n
 		background.Go(func() { manager.Run(ctx) })
 	}
 	background.Go(func() { svc.Run(ctx) })
+	opt.AIContext, opt.StartAI = ctx, background.Go
 
 	srv := &http.Server{
 		Handler:           httpapi.New(opt),

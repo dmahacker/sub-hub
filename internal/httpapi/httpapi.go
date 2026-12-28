@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"subhub/internal/assistant"
 	"subhub/internal/fetch"
 	"subhub/internal/model"
 	"subhub/internal/rules"
@@ -41,12 +43,15 @@ type Options struct {
 	TrustedProxies []netip.Prefix
 	Now            func() time.Time
 	Log            *slog.Logger
+	StartAI        func(func())
+	AIContext      context.Context
 }
 
 type server struct {
 	Options
 	limit   limiter
 	hashing chan struct{}
+	ai      *assistant.Manager
 }
 
 type handler func(http.ResponseWriter, *http.Request) error
@@ -86,9 +91,16 @@ func (s *server) routes() []struct {
 		{"GET /api/view/fates", s.viewFates},
 		{"GET /api/match", s.match},
 		{"GET /api/summary", s.summary},
-		{"POST /api/publish", s.publish},
+		{"GET /api/draft/review", s.reviewDraft},
+		{"POST /api/draft/discard", s.discardDraft},
+		{"POST /api/publish", s.publishReviewed},
+		{"POST /api/history/compare", s.compareHistory},
+		{"POST /api/history/preview", s.previewHistory},
+		{"POST /api/history/confirm", s.confirmHistory},
+		{"POST /api/history/regenerate", s.regenerateHistory},
 		{"GET /api/history", s.history},
-		{"POST /api/history/{version}", s.rollback},
+		{"GET /api/ai", s.aiState},
+		{"POST /api/ai/{action}", s.aiAction},
 		{"GET /api/feeds", s.feeds},
 		{"POST /api/feeds/refresh", s.refreshFeed},
 		{"POST /api/feeds/version", s.useFeedVersion},
@@ -121,8 +133,20 @@ func New(o Options) http.Handler {
 		o.Log = slog.Default()
 	}
 	s := &server{Options: o, hashing: make(chan struct{}, 2)}
+	if o.Store != nil {
+		if m, err := assistant.New(o.Store, o.Now); err == nil {
+			s.ai = m
+			m.SetExecutor(s.executeAI)
+			if o.StartAI != nil && o.AIContext != nil {
+				o.StartAI(func() { m.Serve(o.AIContext) })
+			}
+		} else {
+			o.Log.Warn("AI 存储不可用，已停用智能分流")
+		}
+	}
 	r := chi.NewRouter()
 	r.Use(securityHeaders)
+	r.With(noStore).HandleFunc("/mcp", s.mcp)
 
 	r.Get("/s/{token}", s.subscription)
 	r.Head("/s/{token}", s.subscription)
@@ -665,17 +689,6 @@ func (s *server) summary(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
-func (s *server) publish(w http.ResponseWriter, r *http.Request) error {
-	var in struct{ Revision int64 }
-	if err := read(w, r, &in); err != nil {
-		return err
-	}
-	if err := s.Service.Publish(r.Context(), in.Revision); err != nil {
-		return err
-	}
-	return s.status(w, r)
-}
-
 func (s *server) history(w http.ResponseWriter, _ *http.Request) error {
 	v, err := s.Service.History()
 	if err != nil {
@@ -683,17 +696,6 @@ func (s *server) history(w http.ResponseWriter, _ *http.Request) error {
 	}
 	reply(w, http.StatusOK, v)
 	return nil
-}
-
-func (s *server) rollback(w http.ResponseWriter, r *http.Request) error {
-	version, err := number(r, "version")
-	if err != nil {
-		return err
-	}
-	if err := s.Service.Rollback(r.Context(), version); err != nil {
-		return err
-	}
-	return s.status(w, r)
 }
 
 func (s *server) feeds(w http.ResponseWriter, _ *http.Request) error {
