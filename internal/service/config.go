@@ -2,9 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -56,6 +56,9 @@ func (s *Service) SaveDraft(ctx context.Context, cfg model.Config, revision int6
 	}
 	if rev != revision {
 		return 0, store.ErrConflict
+	}
+	if !sameValue(reflect.ValueOf(reservedLayer(old)), reflect.ValueOf(reservedLayer(cfg))) {
+		return 0, errors.New("AI 专用层只读，请在 AI 设置中启用或通过提案修改")
 	}
 	if err := checkLinesInUse(old, cfg); err != nil {
 		return 0, err
@@ -228,50 +231,13 @@ func checkOwnRules(o model.Overlay) error {
 	return nil
 }
 
-// Publish makes the draft at the given revision live for all devices.
-func (s *Service) Publish(ctx context.Context, revision int64) error {
-	draft, rev, err := s.Draft()
-	if err != nil {
-		return err
-	}
-	if rev != revision || rev == 0 {
-		return store.ErrConflict
-	}
-	if err := checkConfig(draft); err != nil {
-		return err
-	}
-	if err := s.ensureFeeds(ctx, draft, true); err != nil {
-		return err
-	}
-
-	s.generate.Lock()
-	defer s.generate.Unlock()
-	// Publishing confirms the base categories the user could see until now.
-	if ini, ok, err := s.baseDocument(draft); err != nil {
-		return err
-	} else if ok {
-		draft.KnownCategories = []string{}
-		for _, c := range rules.Resolve(rules.Input{Base: ini}).Categories {
-			draft.KnownCategories = append(draft.KnownCategories, c.Name)
+func reservedLayer(cfg model.Config) *model.Layer {
+	for i := range cfg.Layers {
+		if cfg.Layers[i].ID == "subhub-ai-v1" {
+			return &cfg.Layers[i]
 		}
 	}
-	// Saving at the expected revision doubles as the conflict check.
-	if _, err := s.st.SaveDraft(draft, revision); err != nil {
-		return err
-	}
-	return s.publishLocked(ctx, draft)
-}
-
-func (s *Service) publishLocked(ctx context.Context, cfg model.Config) error {
-	version, err := s.st.Publish(cfg, s.now())
-	if err != nil {
-		return err
-	}
-	s.log.Info("published", "version", version)
-	if err := s.pruneDevices(); err != nil {
-		return err
-	}
-	return s.regenerateLocked(ctx)
+	return nil
 }
 
 // pruneDevices forgets devices that no kept version or draft mentions. Until
@@ -300,27 +266,6 @@ func (s *Service) pruneDevices() error {
 	return s.st.PruneDevices(keep)
 }
 
-// Rollback publishes an older version again and resets the draft to it.
-func (s *Service) Rollback(ctx context.Context, version int64) error {
-	cfg, err := s.st.ConfigVersion(version)
-	if err != nil {
-		return err
-	}
-	if err := s.ensureFeeds(ctx, cfg, true); err != nil {
-		return err
-	}
-	s.generate.Lock()
-	defer s.generate.Unlock()
-	_, rev, err := s.st.Draft()
-	if err != nil {
-		return err
-	}
-	if _, err := s.st.SaveDraft(cfg, rev); err != nil {
-		return err
-	}
-	return s.publishLocked(ctx, cfg)
-}
-
 func (s *Service) History() ([]store.Version, error) { return s.st.History() }
 
 // dirty reports whether the draft differs from what is published.
@@ -329,7 +274,5 @@ func dirty(draft model.Config, rev int64, published model.Config, version int64)
 		return rev != 0
 	}
 	draft.KnownCategories, published.KnownCategories = nil, nil
-	a, _ := json.Marshal(draft)
-	b, _ := json.Marshal(published)
-	return string(a) != string(b)
+	return !sameValue(reflect.ValueOf(draft), reflect.ValueOf(published))
 }

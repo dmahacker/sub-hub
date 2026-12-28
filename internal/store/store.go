@@ -105,7 +105,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema+pruneIdentities, unix(time.Now().Add(-identityRetention))); err != nil {
+	if _, err := db.Exec(schema+historySchema+pruneIdentities, unix(time.Now().Add(-identityRetention))); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("打开数据库失败：%w", err)
 	}
@@ -455,11 +455,6 @@ func (s *Store) SaveDraft(cfg model.Config, revision int64) (int64, error) {
 	return next, err
 }
 
-type Version struct {
-	Version int64     `json:"version"`
-	At      time.Time `json:"at"`
-}
-
 // Published returns the newest published configuration, version 0 when none.
 func (s *Store) Published() (model.Config, int64, error) {
 	var cfg model.Config
@@ -473,45 +468,6 @@ func (s *Store) Published() (model.Config, int64, error) {
 		return cfg, 0, err
 	}
 	return cfg, v, json.Unmarshal([]byte(raw), &cfg)
-}
-
-func (s *Store) Publish(cfg model.Config, at time.Time) (int64, error) {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return 0, err
-	}
-	var v int64
-	err = s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`INSERT INTO versions (at, config) VALUES (?, ?)`, unix(at), string(raw))
-		if err != nil {
-			return err
-		}
-		if v, err = res.LastInsertId(); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`DELETE FROM versions WHERE version NOT IN (SELECT version FROM versions ORDER BY version DESC LIMIT ?)`, keepVersions)
-		return err
-	})
-	return v, err
-}
-
-func (s *Store) History() ([]Version, error) {
-	rows, err := s.db.Query(`SELECT version, at FROM versions ORDER BY version DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := []Version{}
-	for rows.Next() {
-		var v Version
-		var at int64
-		if err := rows.Scan(&v.Version, &at); err != nil {
-			return nil, err
-		}
-		v.At = fromUnix(at)
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 func (s *Store) ConfigVersion(v int64) (model.Config, error) {

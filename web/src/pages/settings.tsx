@@ -1,10 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { api, queries, refresh, useAction, useHistory } from '../lib/data'
-import { ago, fullTime } from '../lib/format'
+import { api, useAction } from '../lib/data'
 import { toast } from '../lib/toast'
-import type { Version } from '../lib/types'
-import { Button, FormDialog, PageHeader, TextField } from '../ui'
+import { Button, PageHeader, TextField } from '../ui'
+import { History } from './history'
 
 export function Block({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -23,40 +22,16 @@ export function SettingsPage() {
       <Block title="流量采集" hint="连接 Mihomo 控制器，选择原生分钟统计或连接快照。统计库会保存控制器密钥、域名和设备 IP。">
         <Link className="button" to="/settings/collectors">管理采集实例</Link>
       </Block>
-      <Block title="备份" hint="里面有机场链接和节点密码，请妥善保管。不含流量统计和控制器密钥。">
+      <Block title="备份" hint="含机场链接、节点密码、模型配置与密钥、提案域名和分析摘要，请妥善保管。不含流量统计和控制器密钥。">
         <a className="button" href="/api/backup" download>下载备份</a>
       </Block>
-      <History />
+      <Block title="发布历史" hint="保留最近 20 版。撤销只恢复一次发布涉及的内容；整版回滚恢复整个配置。两者都会生成新版本。">
+        <History />
+      </Block>
       <Block title="高级" hint="测速、下载代理、国家和地区数据。">
         <Link className="button" to="/settings/advanced">打开高级设置</Link>
       </Block>
     </>
-  )
-}
-
-function History() {
-  const history = useHistory()
-  const [chosen, setChosen] = useState<Version | null>(null)
-  const [rollback] = useAction(async () => {
-    await api('POST', `/history/${chosen?.version}`)
-    await queries.invalidateQueries({ queryKey: ['draft'] })
-    refresh()
-    toast({ text: '已恢复并重新发布' })
-  })
-  return (
-    <Block title="发布历史" hint="改坏了可以退回以前的配置。保留最近 20 次，机场的节点不受影响。">
-      {history.data?.length ? (
-        <ul className="pairs scroll" style={{ width: '100%' }}>
-          {history.data.map((v, i) => (
-            <li key={v.version}>
-              <span title={fullTime(v.at)}>{ago(v.at)}</span><span className="muted">第 {v.version} 次</span>
-              {i === 0 ? <span className="tag accent">正在使用</span> : <Button kind="quiet" onClick={() => setChosen(v)}>恢复</Button>}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="muted">还没有发布过。</p>}
-      {chosen && <FormDialog title={`恢复到第 ${chosen.version} 次发布？`} submit="恢复并发布" onClose={() => setChosen(null)} onSubmit={rollback} description="会立即影响所有设备的订阅，未发布的改动会丢失。" />}
-    </Block>
   )
 }
 
