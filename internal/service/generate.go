@@ -210,21 +210,43 @@ func (s *Service) recoverPublication(ctx context.Context) error {
 	return nil
 }
 
-// regenerateLocked reads its inputs while holding the lock, so a slow run can
-// never overwrite the result of a newer one.
+// Publication is serialized, but a concurrent fetch can still switch caches.
 func (s *Service) regenerateLocked(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx) // finish even when the browser goes away
 	cfg, version, err := s.st.Published()
 	if err != nil || version == 0 {
 		return err
 	}
+	group, err := s.dynamicOutputGroup(cfg, version)
+	if err != nil {
+		return err
+	}
+	err = s.generateOutputs(ctx, cfg, version, group, false)
+	if errors.Is(err, store.ErrInputsChanged) {
+		// Re-read all inputs once, without regenerating independent devices.
+		return s.generateOutputs(ctx, cfg, version, group, true)
+	}
+	return err
+}
+
+func (s *Service) generateOutputs(ctx context.Context, cfg model.Config, version int64, group map[string]bool, retry bool) error {
+	var inputs string
+	if len(group) > 1 {
+		var err error
+		inputs, err = s.st.InputsFingerprint()
+		if err != nil {
+			return err
+		}
+	}
 	set, err := s.loadNodes()
 	if err != nil {
 		return err
 	}
-	groupSize := dynamicDeviceCount(cfg)
 	var pending []store.OutputUpdate
 	for _, d := range cfg.Devices {
+		if retry && !group[d.ID] {
+			continue
+		}
 		out, meta, err := s.renderDevice(ctx, cfg, d, set)
 		if err != nil {
 			s.log.Warn("output not updated", "device", d.ID, "reason", err)
@@ -234,7 +256,7 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 			continue
 		}
 		out.ConfigVersion = version
-		if groupSize > 1 && slices.Contains(d.Layers, AILayerID) {
+		if len(group) > 1 && group[d.ID] {
 			pending = append(pending, store.OutputUpdate{Output: out, Identity: meta})
 			continue
 		}
@@ -244,8 +266,8 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 	}
 	// Never publish a partial refresh of a shared dynamic exception, even
 	// when the last device is the only one whose subscription drifted.
-	if groupSize > 1 && len(pending) == groupSize {
-		return s.st.SaveOutputs(pending...)
+	if len(group) > 1 && len(pending) == len(group) {
+		return s.st.SaveOutputs(inputs, pending...)
 	}
 	for _, update := range pending {
 		if err := s.st.OutputFailed(update.Output.Device, "共享 AI 规则层的其他设备生成失败，本次未更新，请重新审核", s.now()); err != nil {
@@ -255,22 +277,55 @@ func (s *Service) regenerateLocked(ctx context.Context) error {
 	return nil
 }
 
-func dynamicDeviceCount(cfg model.Config) int {
+// Use the last delivered version, not the publication parent: after a failed
+// removal or rollback the old dynamic rules still run, even across restarts.
+func (s *Service) dynamicOutputGroup(cfg model.Config, version int64) (map[string]bool, error) {
+	versions, err := s.st.OutputVersions()
+	if err != nil {
+		return nil, err
+	}
+	group := dynamicDevices(cfg)
+	previous := map[int64]map[string]bool{}
+	for _, d := range cfg.Devices {
+		v := versions[d.ID]
+		if group[d.ID] || v == 0 || v == version {
+			continue
+		}
+		if _, loaded := previous[v]; !loaded {
+			old, err := s.st.ConfigVersion(v)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			// A pruned publication cannot prove that its outputs are independent.
+			if err == nil {
+				previous[v] = dynamicDevices(old)
+			} else {
+				previous[v] = nil
+			}
+		}
+		if previous[v] == nil || previous[v][d.ID] {
+			group[d.ID] = true
+		}
+	}
+	return group, nil
+}
+
+func dynamicDevices(cfg model.Config) map[string]bool {
+	group := map[string]bool{}
 	layer := reservedLayer(cfg)
 	if layer == nil || !slices.ContainsFunc(layer.Overlay.Sections, func(sec model.SectionOp) bool {
 		return slices.ContainsFunc(sec.Rules, func(rule string) bool {
 			return strings.HasPrefix(rule, "DOMAIN-SUFFIX,") || strings.HasPrefix(rule, "DOMAIN-REGEX,")
 		})
 	}) {
-		return 0
+		return group
 	}
-	count := 0
 	for _, device := range cfg.Devices {
 		if slices.Contains(device.Layers, AILayerID) {
-			count++
+			group[device.ID] = true
 		}
 	}
-	return count
+	return group
 }
 
 func (s *Service) renderDevice(ctx context.Context, cfg model.Config, d model.Device, set nodeSet) (out store.Output, meta identity.Output, err error) {

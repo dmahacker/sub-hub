@@ -25,14 +25,14 @@ function groups<T>(rows: T[], key: (row: T) => string) {
 
 type Route = NonNullable<Preview['routes']>[number]
 
-export function routeImpact(row: Route, dynamic: boolean) {
+export function routeImpact(row: Route) {
   if (row.shadowed) return '已遮挡'
   if (row.uncertain) return '不确定'
   if (row.before === row.after) return '不变'
-  return row.bytes > 0 || dynamic ? '预计改道' : '仅静态模拟'
+  return row.bytes > 0 ? '已归因改道' : '仅静态模拟'
 }
 
-export function reviewImpact(preview: Preview, dynamic: boolean) {
+export function reviewImpact(preview: Preview) {
   const routes = preview.routes ?? []
   // Legacy route bytes measure attributed reroutes, not all observed hosts.
   const attributed = new Set<string>()
@@ -44,7 +44,7 @@ export function reviewImpact(preview: Preview, dynamic: boolean) {
     devices.get(row.device)!.push(row)
   }
   const impacts = [...devices].map(([device, rows]) => ({
-    device, paths: groups(rows, (r) => JSON.stringify([r.before, r.after, routeImpact(r, dynamic), !!r.uncertain])),
+    device, paths: groups(rows, (r) => JSON.stringify([r.before, r.after, routeImpact(r), !!r.uncertain])),
   }))
   const conflicts = groups(preview.conflicts ?? [], (c) => JSON.stringify([c.kind, c.device, c.rule, c.line]))
   const details = new Set(preview.conflicts?.map((c) => c.detail))

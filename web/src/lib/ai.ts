@@ -31,7 +31,7 @@ export interface Preview {
   stamp: string; manual: boolean; devices: string[] | null; diff: string[] | null; unknownBytes: number; truncated: boolean; coverage: string; warnings: string[] | null
   matchedDomains?: number
   routes: { instance?: string; device: string; domain: string; before: string; after: string; uncertain: boolean; shadowed?: boolean; bytes: number }[] | null
-  conflicts?: { kind: string; device: string; rule: string; line: string; detail: string }[] | null
+  conflicts?: { kind: string; device: string; rule: string; line: string; detail: string; uncertain?: boolean }[] | null
 }
 export interface Effect { summary: string; rows: { instance?: string; device: string; domain: string; line: string; before: number; after: number }[] | null }
 

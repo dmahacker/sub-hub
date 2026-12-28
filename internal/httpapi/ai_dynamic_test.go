@@ -3,6 +3,7 @@ package httpapi
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -97,7 +98,8 @@ func checkDynamicSchemas(t *testing.T, response string) {
 	}
 }
 
-func TestAIDynamicProposalFlow(t *testing.T) {
+func dynamicTraffic(t *testing.T) (*env, string, func(string, aiMap) string, func(int64, time.Time, ...string)) {
+	t.Helper()
 	db := statsDB(t)
 	e := dynamicSetup(t, db)
 	instance, err := db.CreateInstance(t.Context(), "router", "ws://router:9090", "controller-private", true)
@@ -108,10 +110,7 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 	aiPost(e, "settings", aiMap{"mcpEnabled": true})
 	aiPost(e, "policy", aiMap{"global": "下载直连", "lines": aiMap{"l1": "主力"}})
 	call := dynamicRPC(e, scope, true)
-	checkDynamicSchemas(t, call("", nil))
 
-	const host = "rr7---sn-2x3a." + dynamicDomain
-	const future = "rr9.sn-2x3b." + dynamicDomain
 	observe := func(seq int64, at time.Time, domains ...string) {
 		t.Helper()
 		out, err := e.st.Output("d1")
@@ -136,6 +135,33 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return e, instance.ID, call, observe
+}
+
+func TestAIDynamicSimulationBudget(t *testing.T) {
+	e, _, call, observe := dynamicTraffic(t)
+	var hosts []string
+	for i := range 1000 {
+		hosts = append(hosts, fmt.Sprintf("r%d.%s.%s.%s", i, strings.Repeat("a", 63), strings.Repeat("b", 63), dynamicDomain))
+	}
+	observe(1, e.now.Add(-time.Minute), hosts...)
+	change := aiMap{"action": "set", "domain": dynamicDomain, "match": "suffix", "line": "direct"}
+	var sim aiMap
+	aiToolText(t, call("simulate_changes", aiMap{"changes": []aiMap{change}}), &sim)
+	encoded, err := json.Marshal(sim)
+	routes, _ := sim["routes"].([]any)
+	if err != nil || len(encoded) > 256<<10 || sim["truncated"] != true || sim["matchedDomains"] != float64(len(hosts)) ||
+		len(routes) == 0 || len(routes) >= len(hosts) || routes[0].(aiMap)["bytes"] != float64(7) ||
+		len(sim["diff"].([]any)) == 0 || len(sim["conflicts"].([]any)) == 0 || !strings.Contains(string(encoded), "估算仅限可用样本") {
+		t.Fatalf("budget: %v, bytes=%d, matched=%v, routes=%d, truncated=%v", err, len(encoded), sim["matchedDomains"], len(routes), sim["truncated"])
+	}
+}
+
+func TestAIDynamicProposalFlow(t *testing.T) {
+	e, instanceID, call, observe := dynamicTraffic(t)
+	checkDynamicSchemas(t, call("", nil))
+	const host = "rr7---sn-2x3a." + dynamicDomain
+	const future = "rr9.sn-2x3b." + dynamicDomain
 	observe(1, e.now.Add(-time.Minute), host, dynamicDomain)
 	change := aiMap{"action": "set", "domain": strings.ToUpper(dynamicDomain), "match": "regex", "pattern": dynamicPattern, "line": "direct"}
 	var sim, submitted aiMap
@@ -153,7 +179,7 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 	for _, report := range []aiMap{sim, preview} {
 		routes := report["routes"].([]any)
 		if report["manual"] != true || report["matchedDomains"] != float64(1) || len(routes) != 1 || !reflect.DeepEqual(report["devices"], []any{"d1"}) ||
-			!reflect.DeepEqual(routes[0], aiMap{"instance": instance.ID, "device": "d1", "domain": host, "before": "l1", "after": "direct", "bytes": float64(7), "uncertain": false, "shadowed": false}) {
+			!reflect.DeepEqual(routes[0], aiMap{"instance": instanceID, "device": "d1", "domain": host, "before": "l1", "after": "direct", "bytes": float64(7), "uncertain": false, "shadowed": false}) {
 			t.Fatalf("bad preview evidence: %v", report)
 		}
 		c := report["conflicts"].([]any)[0].(aiMap)
@@ -198,7 +224,7 @@ func TestAIDynamicProposalFlow(t *testing.T) {
 	}
 	for _, raw := range rows {
 		r := raw.(aiMap)
-		if r["domain"] != host || r["device"] != "d1" || r["instance"] != instance.ID || !(r["line"] == "l1" && r["before"] == float64(7) || r["line"] == "direct" && r["after"] == float64(11)) {
+		if r["domain"] != host || r["device"] != "d1" || r["instance"] != instanceID || !(r["line"] == "l1" && r["before"] == float64(7) || r["line"] == "direct" && r["after"] == float64(11)) {
 			t.Fatal(r)
 		}
 	}

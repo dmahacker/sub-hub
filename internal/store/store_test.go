@@ -315,7 +315,7 @@ func TestSaveOutputsRollback(t *testing.T) {
 	}
 	// The second device cannot reuse the first device's marker.
 	at := now.Add(time.Minute)
-	err := s.SaveOutputs(
+	err := s.SaveOutputs(must[string](t)(s.InputsFingerprint()),
 		OutputUpdate{Output: Output{Device: "d1", Content: []byte("new"), ConfigVersion: 2, At: at}, Identity: identity.Output{Device: "d1", ID: "new", ContentKey: "new"}},
 		OutputUpdate{Output: Output{Device: "d2", Content: []byte("bad"), ConfigVersion: 2, At: at}, Identity: identity.Output{Device: "d2", ID: "new", ContentKey: "bad"}},
 	)

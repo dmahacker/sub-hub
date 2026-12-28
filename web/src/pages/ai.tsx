@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { proposalKind, scopeText, type Policy, type Run, type Workspace } from '../lib/ai'
 import { aiPost, proposalLink, runLink, running, useWorkspace } from '../lib/ai-api'
-import { policyProgress, policyText, readiness, replacesEdits, samePolicy } from '../lib/ai-readiness'
+import { hasRoutingAccess, policyProgress, policyText, readiness, replacesEdits, samePolicy } from '../lib/ai-readiness'
 import { refresh, useAction, useDraft, useStatus } from '../lib/data'
 import { ago, fullTime } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -147,7 +147,7 @@ function RunCard({ run: r, data, load }: { run: Run; data: Workspace; load: () =
       <RunTrace run={r} />
       {r.status === 'failed' && <RetryRun run={r} data={data} load={load} />}
       <div className="inline small">
-        {r.status === 'completed' && data.settings.enabled && <Link to={runLink(r.id)}>继续追问</Link>}
+        {r.status === 'completed' && data.settings.enabled && hasRoutingAccess(data) && <Link to={runLink(r.id)}>继续追问</Link>}
         {r.previous && <Link to={runLink(r.previous)}>上一轮</Link>}
         {r.proposal && <Link to={proposalLink(r.proposal)}>原提案</Link>}
         {r.kind === 'policy' && <Link to="/ai?tab=policy">校准策略</Link>}
@@ -224,7 +224,7 @@ function PolicyEditor({ data, close }: { data: Workspace; close?: () => void }) 
         </div>
       </section>
       {(data.settings.enabled || !!feedback.length) && <div className="stack">
-        {data.settings.enabled && <div><Button disabled={!data.version || running(data)} busy={busy} onClick={() => void infer()}>让内置 AI 推断</Button></div>}
+        {data.settings.enabled && <div><Button disabled={!hasRoutingAccess(data) || running(data)} busy={busy} onClick={() => void infer()}>让内置 AI 推断</Button></div>}
         {!!feedback.length && <section className="ai-panel stack">
           <h2>拒绝反馈</h2>
           {feedback.map((p) => <div className="ai-divider" key={p.id}><Link to={proposalLink(p.id)}>{p.title}</Link><p className="ai-text">{p.feedback}</p></div>)}

@@ -7,7 +7,7 @@ import { conditionOf, describeRule } from '../lib/conditions'
 import { api, changeDraft, useFeeds, useView } from '../lib/data'
 import { newId, plain, routeId, sectionTitle, targetLabel } from '../lib/format'
 import { AI_LAYER, copyAIRule, editableLayer } from '../lib/layers'
-import { addRule, addRules, disableSection, enableCategory, enableSection, removeRule, replaceRule, resetCategory, restoreCategory, restoreSection, setFinal, setTargets } from '../lib/overlay'
+import { addRule, addRules, canCopyAIRule, disableSection, enableCategory, enableSection, removeRule, replaceRule, resetCategory, restoreCategory, restoreSection, setFinal, setTargets } from '../lib/overlay'
 import type { Config, Layer, Overlay, View } from '../lib/types'
 import { Button, Choices, Dot, Empty, FormDialog, IconButton, Loading, TextField } from '../ui'
 import { AddDialog } from './add'
@@ -109,7 +109,7 @@ function LayerPanel({ l, c, isTop }: { l: Layer; c: Config; isTop: boolean }) {
     <>
       <header className="layer-head">
         <div className="grow"><h2>{l.name} <span className="tag">只读</span></h2>
-          <p className="muted small">只收录你在<Link to="/ai?tab=proposals">提案</Link>里批准的改动。要自己接管某条规则，展开分类后复制为人工覆盖。</p>
+          <p className="muted small">只收录你在<Link to="/ai?tab=proposals">提案</Link>里批准的改动。除后缀规则外，可展开分类后复制为人工覆盖。</p>
         </div>
         <Link className="button" to="/devices">按设备停用</Link>
       </header>
@@ -262,7 +262,7 @@ function Rules({ list, e }: { list: { section: string; rule: string }[]; e: Edit
         return (
           <li key={key}>
             <span className="grow break">{text}{note && <span className="muted small"> {note}</span>}</span>
-            {e.layers?.at(-1) === AI_LAYER && <CopyRule c={e.c} section={section} rule={rule} />}
+            {e.layers?.at(-1) === AI_LAYER && canCopyAIRule(rule) && <CopyRule c={e.c} section={section} rule={rule} />}
             {!e.readOnly && (
               <>
                 <IconButton label={`修改 ${text}`} onClick={() => setEditing(key)}><Pencil size={14} /></IconButton>

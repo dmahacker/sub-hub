@@ -52,7 +52,7 @@ func (s *Store) GenerationVersion(marker string, at time.Time) (int64, error) {
 
 // SaveOutput publishes the bytes and their attribution snapshot atomically.
 func (s *Store) SaveOutput(o Output, meta identity.Output) error {
-	return s.SaveOutputs(OutputUpdate{Output: o, Identity: meta})
+	return s.tx(func(tx *sql.Tx) error { return saveOutput(tx, o, meta) })
 }
 
 type OutputUpdate struct {
@@ -60,9 +60,37 @@ type OutputUpdate struct {
 	Identity identity.Output
 }
 
+// OutputVersions reads last successful publications without loading subscription bodies.
+func (s *Store) OutputVersions() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT id, config_version FROM devices WHERE config_version > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var version int64
+		if err := rows.Scan(&id, &version); err != nil {
+			return nil, err
+		}
+		versions[id] = version
+	}
+	return versions, rows.Err()
+}
+
+var ErrInputsChanged = errors.New("生成输入已变化，请重试")
+
 // SaveOutputs commits the whole group's content, markers and generations together.
-func (s *Store) SaveOutputs(updates ...OutputUpdate) error {
+func (s *Store) SaveOutputs(inputs string, updates ...OutputUpdate) error {
 	return s.tx(func(tx *sql.Tx) error {
+		current, err := TxInputsFingerprint(tx)
+		if err != nil {
+			return err
+		}
+		if current != inputs {
+			return ErrInputsChanged
+		}
 		for _, update := range updates {
 			if err := saveOutput(tx, update.Output, update.Identity); err != nil {
 				return err

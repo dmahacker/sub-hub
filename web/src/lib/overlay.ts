@@ -12,10 +12,12 @@ const categories = (o: Overlay) => o.categories ?? []
 const sections = (o: Overlay) => o.sections ?? []
 const rules = (o: Overlay) => o.rules ?? []
 
+// A manual suffix inserted before the AI layer would replace its covering anchor.
+export const canCopyAIRule = (rule: string) => !ruleKey(rule).startsWith('DOMAIN-SUFFIX,')
 export function copyAIRule(c: Config, id: string, section: string, rule: string, name: string, target: Target): Config {
   const at = c.layers.findIndex((l) => l.id === AI_LAYER)
   const source = c.layers[at]?.overlay.sections?.find((s) => s.op === 'add' && s.id === section && s.rules?.includes(rule))
-  if (!source) return c
+  if (!source || !canCopyAIRule(rule)) return c
   // The resolver inserts each addition just before its anchor (or FINAL).
   // Apply the copy first at the same position so it never refers to the AI section.
   const layer: Layer = {

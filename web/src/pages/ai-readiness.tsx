@@ -51,9 +51,9 @@ export function Readiness({ data, state, draft, select, policy }: Props) {
 function Capabilities({ data, state, fix }: { data: Workspace; state: State; fix: () => void }) {
   const { source, rows, uncovered, known, enabled, canSubmit, canPropose, canDiagnose } = state
   if (!source) return null
-  const diagnosis = rows.some((row) => row.granted) ? '✓ 可诊断' : '仅可查整实例流量'
+  const diagnosis = canDiagnose ? '✓ 可诊断' : rows.some((row) => row.traffic) ? '仅可查整实例流量' : '缺少设备授权'
   return <div className="inline small" role="status">
-    {data.version > 0 && <span className="tag">{canDiagnose ? diagnosis : '缺少设备授权'}</span>}
+    {data.version > 0 && <span className="tag">{diagnosis}</span>}
     {!source.write && <span className="tag warn">令牌只读</span>}
     {!state.policy.ready && <span className="tag warn">策略待确认</span>}
     {canPropose && <span className="tag accent">✓ 可提议 AI 规则</span>}

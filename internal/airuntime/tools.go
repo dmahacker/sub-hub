@@ -23,8 +23,8 @@ type Tool struct {
 type Call func(context.Context, string, json.RawMessage) (any, error)
 
 const (
-	maxArguments = 64 << 10
-	maxResult    = 256 << 10
+	maxArguments   = 64 << 10
+	MaxResultBytes = 256 << 10
 )
 
 var (
@@ -134,13 +134,13 @@ func invokeTool(ctx context.Context, call Call, name string, args json.RawMessag
 		switch {
 		case err != nil:
 			return "", aitrace.New("tool_result")
-		case len(data) > maxResult && writeTool(name):
+		case len(data) > MaxResultBytes && writeTool(name):
 			return "", aitrace.New("write_large")
-		case len(data) > maxResult:
+		case len(data) > MaxResultBytes:
 			return "", aitrace.New("large")
 		}
 	}
-	if err != nil || len(data) > maxResult {
+	if err != nil || len(data) > MaxResultBytes {
 		return "", errors.New("工具结果无效或过大，请缩小查询范围")
 	}
 	return string(data), nil

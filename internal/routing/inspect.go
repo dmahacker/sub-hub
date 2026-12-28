@@ -143,7 +143,7 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 			if !manual {
 				kind, message = "anchor", "涉及同段规则优先级"
 			}
-			out.warn(kind, device, domain, rule, line, fmt.Sprintf("%s：%s → %s", message, detail, line))
+			out.warn(kind, device, domain, rule, line, fmt.Sprintf("%s：%s → %s", message, detail, line), unknown)
 		}
 	}
 	final := s.categories[s.Final]
@@ -153,7 +153,7 @@ func (e edit) below(cfg model.Config, device, domain string, before, s snapshot,
 	if out != nil && fallthroughToFinal && layers(cfg.Layers).protected(rules.Section{}, final, rules.Rule{}) {
 		out.Manual = true
 		line := destination(cfg, final.Target)
-		out.warn("priority", device, domain, "FINAL", line, "涉及人工规则优先级：FINAL → "+line)
+		out.warn("priority", device, domain, "FINAL", line, "涉及人工规则优先级：FINAL → "+line, false)
 	}
 	return nil
 }
@@ -236,10 +236,10 @@ func (e edit) inspect(cfg model.Config, device string, before, after snapshot, o
 				return errUnsafe
 			}
 			line := destination(cfg, before.categories[e.category].Target)
-			out.warn("manual_target", device, domain, "DOMAIN,"+domain, line, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", out.sectionLabel(before, e.section), domain, line))
+			out.warn("manual_target", device, domain, "DOMAIN,"+domain, line, fmt.Sprintf("原规则：%s DOMAIN,%s → %s", out.sectionLabel(before, e.section), domain, line), false)
 		case "manual_move":
 			bi, ai := before.index(e.section), after.index(e.section)
-			out.warn("manual_move", device, domain, "DOMAIN,"+domain, destination(cfg, before.categories[e.category].Target), fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", out.sectionLabel(before, e.section), domain, bi+1, ai+1))
+			out.warn("manual_move", device, domain, "DOMAIN,"+domain, destination(cfg, before.categories[e.category].Target), fmt.Sprintf("原规则：%s DOMAIN,%s，段顺序 %d → %d", out.sectionLabel(before, e.section), domain, bi+1, ai+1), false)
 			if bi < ai {
 				checked = before
 			}

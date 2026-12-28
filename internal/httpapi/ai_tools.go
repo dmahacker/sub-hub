@@ -158,8 +158,16 @@ func (s *server) toolCaller(a assistant.Access) airuntime.Call {
 		if err != nil {
 			return nil, aitrace.New("tool")
 		}
-		if len(b) > 256<<10 {
-			return nil, aitrace.New("large")
+		if len(b) > airuntime.MaxResultBytes {
+			report, ok := value.(evidence.Report)
+			if !ok || report.MatchedDomains == nil {
+				return nil, aitrace.New("large")
+			}
+			limited, err := report.LimitSamples(airuntime.MaxResultBytes)
+			if err != nil {
+				return nil, aitrace.New("large")
+			}
+			return limited, nil
 		}
 		return value, nil
 	}

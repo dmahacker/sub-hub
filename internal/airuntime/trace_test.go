@@ -317,8 +317,8 @@ func TestInvokeToolTracedResultLimits(t *testing.T) {
 		name, tool, code string
 		result           any
 	}{
-		{"read too large", "query_traffic", "large", strings.Repeat("x", maxResult)},
-		{"write too large", "propose_changes", "write_large", strings.Repeat("x", maxResult)},
+		{"read too large", "query_traffic", "large", strings.Repeat("x", MaxResultBytes)},
+		{"write too large", "propose_changes", "write_large", strings.Repeat("x", MaxResultBytes)},
 		{"unserializable", "query_traffic", "tool_result", make(chan int)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

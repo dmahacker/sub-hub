@@ -26,7 +26,7 @@ export function CategorySheet({ x, v, e, onClose }: { x: Category; v: View; e: E
     <Sheet title={name} onClose={onClose} subtitle={<><Dot color={to.color ?? x.target.kind} />走{to.text}</>}>
       {last ? <p className="muted">其他分类都不包含的网站，走这里。把它拖到别的线路，就能改变这些网站的去向。</p> : (
         <>
-          {x.origin === AI_LAYER ? <p className="muted">AI 专用层只读，到“我的规则”复制为人工覆盖。</p> : adding
+          {x.origin === AI_LAYER ? <p className="muted">AI 专用层只读，可在“我的规则”查看。</p> : adding
             ? <ConditionForm submit="添加" onCancel={() => setAdding(false)} onSubmit={(rules) => e.edit((c, layer) => addRules(c, layer, newId('own:'), x.name, rules, e.order), `已添加到 ${name}`)} />
             : <Button onClick={() => setAdding(true)}><Plus size={16} aria-hidden />添加网站</Button>}
           <Contents x={x} e={e} />

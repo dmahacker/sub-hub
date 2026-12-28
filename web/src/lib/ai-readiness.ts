@@ -32,6 +32,10 @@ export function permissions(data: Workspace, source: Token, device: string) {
   return { granted, traffic: instance && (granted || scope.allTraffic), submit: granted && write }
 }
 
+export function hasRoutingAccess(data: Workspace, scope = data.settings.scope) {
+  return data.version > 0 && data.devices.some(({ id }) => scope.devices.includes(id))
+}
+
 export function readiness(data: Workspace, sourceId: string, draft?: Draft) {
   const { settings, version, dirty } = data
   const sources: Token[] = []
@@ -55,7 +59,7 @@ export function readiness(data: Workspace, sourceId: string, draft?: Draft) {
     rows.every((d) => d.ai === d.staged) && rows.length === config.devices.length
   const enabled = data.layer && rows.some((row) => row.ai)
   const uncovered = rows.filter((row) => row.ai && !row.granted)
-  const canDiagnose = version > 0 && rows.some((row) => row.granted || row.traffic)
+  const canDiagnose = !!source && hasRoutingAccess(data, source.scope)
   // Manual changes have their own scope checks. Only AI-layer changes affect every opted-in device.
   const canSubmit = version > 0 && policy.ready && rows.some((row) => row.submit)
   const canPropose = canSubmit && known && enabled && !uncovered.length

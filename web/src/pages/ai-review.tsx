@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { approval, canApprove, lineName, nameOf, previewKey, proposalKind, scopeText, selectGroup, type Change, type Effect, type Preview, type Proposal, type Review, type Workspace } from '../lib/ai'
 import { finishPreview, reviewImpact, routeImpact, type PreviewState } from '../lib/ai-review'
+import { hasRoutingAccess } from '../lib/ai-readiness'
 import { aiPost, proposalLink, runLink, running } from '../lib/ai-api'
 import { useAction, useStatus } from '../lib/data'
 import { ago, bytes, fullTime } from '../lib/format'
@@ -41,6 +42,7 @@ export function Proposals({ data, id }: { data: Workspace; id: string | null }) 
 function ProposalDetails({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
   const [action, setAction] = useState<'reject' | 'redo'>()
   const pending = p.status === 'pending'
+  const canRedo = data.settings.enabled && hasRoutingAccess(data)
   return (
     <article className="ai-panel stack">
       <header>
@@ -66,11 +68,11 @@ function ProposalDetails({ data, proposal: p }: { data: Workspace; proposal: Pro
       </div>
       {p.feedback && <Notice><strong>拒绝原因：</strong>{p.feedback} <Link to="/ai?tab=policy">校准策略</Link></Notice>}
       {p.status === 'expired' && <Notice>这份提案已失效。请在当前授权下<Link to="/ai">重新运行分析</Link>。</Notice>}
-      {(pending || (p.status === 'rejected' && data.settings.enabled)) && <div className="inline ai-divider">
+      {(pending || (p.status === 'rejected' && canRedo)) && <div className="inline ai-divider">
         {pending && <Button onClick={() => setAction('reject')}>拒绝提案</Button>}
-        {data.settings.enabled && <Button disabled={running(data) || !data.version} onClick={() => setAction('redo')}>要求重新分析</Button>}
+        {canRedo && <Button disabled={running(data)} onClick={() => setAction('redo')}>要求重新分析</Button>}
       </div>}
-      {action && <Feedback proposal={p} redo={action === 'redo'} close={() => setAction(undefined)} />}
+      {action && (action === 'reject' || canRedo) && <Feedback proposal={p} redo={action === 'redo'} close={() => setAction(undefined)} />}
     </article>
   )
 }
@@ -160,6 +162,7 @@ function Audit({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
   const { review, request, selected, choose, preview, confirm, setConfirm, setState, error } = useReview(key, available)
   const single = key.count === 1
   const manual = p.manual || !!review?.preview.manual
+  const kind = manual ? proposalKind({ ...p, manual }) : undefined
   const ready = review && available && canApprove(review, key, selected, dirty)
   const lock = useRef(false)
   const [publish, publishing] = useAction(async (checked: boolean) => {
@@ -180,7 +183,7 @@ function Audit({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
   return <section className="stack ai-divider" aria-label="审核变更">
     {single ? <Group change={p.changes[0]} data={data} /> : <GroupSelection data={data} changes={p.changes} selected={selected} choose={choose} />}
     <Risk proposal={p} />
-    {review && <PreviewDetails data={data} preview={review.preview} instances={p.scope.instances} manual={manual} dynamic={key.dynamic} />}
+    {review && <PreviewDetails data={data} preview={review.preview} instances={p.scope.instances} kind={kind} />}
     {dirty && <Notice kind="warn">有未发布草稿，处理后请重新预览。</Notice>}
     {!available && !status.isPending && <Notice kind="warn">无法核验当前配置，请刷新。</Notice>}
     {review && !ready && !dirty && <Notice kind="warn">无法核验策略、设备或规则差异，请刷新后重新预览。</Notice>}
@@ -191,7 +194,7 @@ function Audit({ data, proposal: p }: { data: Workspace; proposal: Proposal }) {
       </Button>
       {ready && <Button kind={manual ? 'danger' : 'primary'} onClick={() => setConfirm(true)}>核对并发布</Button>}
     </div>
-    {ready && confirm && <Confirm manual={manual} data={data} proposal={p} review={review} busy={publishing} publish={publish} close={() => setConfirm(false)} />}
+    {ready && confirm && <Confirm kind={kind} data={data} proposal={p} review={review} busy={publishing} publish={publish} close={() => setConfirm(false)} />}
   </section>
 }
 
@@ -207,20 +210,20 @@ function GroupSelection({ data, changes, selected, choose }: {
   </>
 }
 
-function Confirm({ manual, data, proposal, review, busy, publish, close }: {
-  manual: boolean; data: Workspace; proposal: Proposal; review: Review; busy: boolean; publish: (checked: boolean) => Promise<boolean>; close: () => void
+function Confirm({ kind, data, proposal, review, busy, publish, close }: {
+  kind?: ReturnType<typeof proposalKind>; data: Workspace; proposal: Proposal; review: Review; busy: boolean; publish: (checked: boolean) => Promise<boolean>; close: () => void
 }) {
   const [checked, setChecked] = useState(false)
   const dynamic = review.key.dynamic
-  const title = dynamic ? '单独确认动态规则' : manual ? '单独确认手写规则变更' : '确认发布所选变更？'
+  const title = kind ? `单独确认：${kind}` : '确认发布所选变更？'
   return (
     <Dialog title={title} onClose={() => { if (!busy) close() }}
       footer={<><Button disabled={busy} onClick={close}>取消</Button><span className="grow" />
-        <Button kind={manual ? 'danger' : 'primary'} busy={busy} disabled={manual && !checked} onClick={() => void publish(checked)}>确认发布</Button></>}>
+        <Button kind={kind ? 'danger' : 'primary'} busy={busy} disabled={!!kind && !checked} onClick={() => void publish(checked)}>确认发布</Button></>}>
       {review.selected.map((i) => <Group key={i} data={data} change={proposal.changes[i]} confirming />)}
       <RuleDiff data={data} preview={review.preview} />
       <Risk proposal={proposal} />
-      {manual && <Checkbox checked={checked} onChange={setChecked}>{dynamic ? '我已核对所有设备及动态范围，包含未来匹配主机。' : '我已核对原手写规则、优先次序与设备范围。'}</Checkbox>}
+      {kind && <Checkbox checked={checked} onChange={setChecked}>{dynamic ? '我已核对所有设备及动态范围，包含未来匹配主机。' : '我已核对规则、优先次序与设备范围。'}</Checkbox>}
     </Dialog>
   )
 }
@@ -236,10 +239,10 @@ function RuleDiff({ data, preview }: { data: Workspace; preview: Preview }) {
   )
 }
 
-export function PreviewDetails({ data, preview: result, instances, manual, dynamic = false }: {
-  data: Workspace; preview: Preview; instances: string[]; manual: boolean; dynamic?: boolean
+export function PreviewDetails({ data, preview: result, instances, kind }: {
+  data: Workspace; preview: Preview; instances: string[]; kind?: ReturnType<typeof proposalKind>
 }) {
-  const { impacts, attributedDomains, conflicts, observations, warnings } = reviewImpact(result, dynamic)
+  const { impacts, attributedDomains, conflicts, observations, warnings } = reviewImpact(result)
   const count = result.matchedDomains ?? attributedDomains
   return <div className="stack ai-divider">
     <div className="inline small" role="status">
@@ -249,7 +252,7 @@ export function PreviewDetails({ data, preview: result, instances, manual, dynam
       {instances.length === 1 && result.unknownBytes > 0 && <span className="tag warn">无法判断 {bytes(result.unknownBytes)}</span>}
       <span className="hint">{result.coverage || '没有覆盖率信息'}</span>
     </div>
-    {impacts.map((impact) => <DeviceImpact key={impact.device} data={data} impact={impact} dynamic={dynamic} />)}
+    {impacts.map((impact) => <DeviceImpact key={impact.device} data={data} impact={impact} dynamic={result.matchedDomains != null} />)}
     {!impacts.length && <p className="muted">没有可展示的路径样本</p>}
     {!!observations.length && <details><summary>实际观测 · {observations.length}</summary>
       {observations.map((text, i) => <p key={i}>{text}</p>)}
@@ -258,7 +261,7 @@ export function PreviewDetails({ data, preview: result, instances, manual, dynam
       {conflicts.map((rows, i) => {
         const { kind, device, rule, line } = rows[0]
         const title = kind === 'manual_move' || kind === 'manual_target' ? '原手写规则' : '优先级冲突'
-        const possible = rows.some((row) => row.detail.includes('（可能命中）'))
+        const possible = rows.some((row) => row.uncertain)
         return <details className="ai-conflict" key={i}>
           <summary>{title} · {rows.length} · {nameOf(data.devices, device)} · {lineName(data, line)}{possible && ' · 可能命中'}</summary>
           <span className="hint">{kind} · </span><code>{rule}</code>
@@ -267,7 +270,7 @@ export function PreviewDetails({ data, preview: result, instances, manual, dynam
       })}
     </div>}
     {warnings.map((text, i) => <Notice kind="warn" key={i}>{text}</Notice>)}
-    <details><summary>{manual && !dynamic && '手写规则 · '}规则与位置 · 完整差异</summary>
+    <details><summary>{kind && `${kind} · `}规则与位置 · 完整差异</summary>
       <RuleDiff data={data} preview={result} />
     </details>
   </div>
@@ -287,7 +290,7 @@ function DeviceImpact({ data, impact, dynamic }: {
       return <div key={i} className="ai-path">
         <div className="inline">
           <strong>{path}</strong>
-          <span className={first.uncertain || first.shadowed ? 'tag warn' : 'tag'}>{routeImpact(first, dynamic)}</span>
+          <span className={first.uncertain || first.shadowed ? 'tag warn' : 'tag'}>{routeImpact(first)}</span>
           {first.shadowed && first.uncertain && <span className="tag warn">不确定</span>}
         </div>
         <details><summary aria-label={`${label} · ${device} · ${path}`}>{label}</summary>

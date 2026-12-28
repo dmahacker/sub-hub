@@ -2,6 +2,8 @@ package service
 
 import (
 	"bytes"
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,22 +165,7 @@ func TestSharedDynamicRefresh(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
-			e.web.set("/base.ini", "ruleset=AI,"+e.web.URL+"/ai.list\nruleset=Extra,"+e.web.URL+"/extra.list\nruleset=Rest,[]FINAL")
-			e.web.set("/extra.list", "DOMAIN,original.example")
-			if tc.dynamic {
-				e.publishDynamic()
-			} else {
-				e.publishAIException()
-			}
-			cfg, _, err := e.Draft()
-			e.ok(err)
-			// Only the second device treats the changing subscription as a block list.
-			cfg.Layers = append(cfg.Layers, model.Layer{ID: "block", Name: "拦截", Overlay: model.Overlay{
-				Categories: []model.CategoryOp{{Op: "set", Name: "Extra", Target: &model.Target{Kind: model.ToReject}}},
-			}})
-			cfg.Devices[1].Layers = []string{"mine", AILayerID, "block"}
-			cfg.Devices = append(cfg.Devices, model.Device{ID: "d3", Name: "电脑", Format: FormatMihomo})
-			e.publish(cfg)
+			cfg := e.publishSharedAI(tc.dynamic, 1)
 			before := []store.Output{e.output("d1"), e.output("d2"), e.output("d3")}
 			e.now = e.now.Add(time.Minute)
 			e.web.set("/extra.list", "DOMAIN,"+tc.blocked)
@@ -211,5 +198,106 @@ func (e *env) checkSharedRefresh(old store.Output, retain bool) {
 		}
 	} else if out.Error != "" || !out.At.Equal(e.now) || out.ETag == old.ETag {
 		e.t.Errorf("independent device %s did not refresh: %q", old.Device, out.Error)
+	}
+}
+
+func (e *env) publishSharedAI(dynamic bool, blockingDevice int) model.Config {
+	e.t.Helper()
+	e.web.set("/base.ini", "ruleset=AI,"+e.web.URL+"/ai.list\nruleset=Extra,"+e.web.URL+"/extra.list\nruleset=Rest,[]FINAL")
+	e.web.set("/extra.list", "DOMAIN,original.example")
+	if dynamic {
+		e.publishDynamic()
+	} else {
+		e.publishAIException()
+	}
+	cfg, _, err := e.Draft()
+	e.ok(err)
+	// Only one of the two AI devices treats Extra as a block list.
+	cfg.Layers = append(cfg.Layers, model.Layer{ID: "block", Name: "拦截", Overlay: model.Overlay{
+		Categories: []model.CategoryOp{{Op: "set", Name: "Extra", Target: &model.Target{Kind: model.ToReject}}},
+	}})
+	cfg.Devices[1].Layers = []string{"mine", AILayerID}
+	d := &cfg.Devices[blockingDevice]
+	d.Layers = append(d.Layers, "block")
+	cfg.Devices = append(cfg.Devices, model.Device{ID: "d3", Name: "电脑", Format: FormatMihomo})
+	e.publish(cfg)
+	return cfg
+}
+
+func TestSharedDynamicRefreshSwitchesInputsBetweenDevices(t *testing.T) {
+	e := setup(t)
+	cfg := e.publishSharedAI(true, 0)
+	e.now = e.now.Add(time.Minute)
+	first, second := e.output("d1"), e.output("d2")
+	base := cfg.Base.URL
+	feed, err := e.st.Feed(base)
+	e.ok(err)
+	// renderDevice timestamps the completed output. Swap the cache after d1
+	// validates: only d1 blocks this match in the new subscription.
+	e.Service.now = func() time.Time {
+		e.Service.now = func() time.Time { return e.now }
+		feed.Files[e.web.URL+"/extra.list"] = []byte("DOMAIN,rr99.ai.example")
+		e.ok(e.st.SaveFeed(base, feed.Files, e.now))
+		return e.now
+	}
+	e.ok(e.Regenerate(t.Context()))
+	e.checkSharedRefresh(first, true)
+	e.checkSharedRefresh(second, true)
+	e.ok(e.RefreshFeed(t.Context(), base))
+	for _, id := range []string{"d1", "d2"} {
+		if out := e.output(id); out.Error != "" || !out.At.Equal(e.now) {
+			t.Errorf("%s did not refresh on stable inputs: %s", id, out.Error)
+		}
+	}
+}
+
+func TestSharedDynamicExitRetriedAtomically(t *testing.T) {
+	for _, exit := range []string{"remove", "reset", "rollback"} {
+		t.Run(exit, func(t *testing.T) {
+			e := setup(t)
+			e.publishSharedAI(true, 0)
+			e.now = e.now.Add(time.Minute)
+			before := []store.Output{e.output("d1"), e.output("d2")}
+			db, err := sql.Open("sqlite", filepath.Join(e.data, store.FileName))
+			e.ok(err)
+			defer db.Close()
+			_, err = db.Exec(`CREATE TRIGGER fail_second BEFORE UPDATE OF content ON devices WHEN NEW.id='d2' BEGIN SELECT RAISE(FAIL,'write failed'); END`)
+			e.ok(err)
+			cfg, rev, err := e.Draft()
+			e.ok(err)
+			switch exit {
+			case "remove":
+				change := routing.Change{Action: "remove", Match: "regex", Domain: "ai.example", Pattern: `rr[0-9]+`}
+				next, _, err := routing.Preview(cfg, []string{"d1", "d2"}, []routing.Change{change}, e.AIResolve)
+				e.ok(err)
+				_, err = e.PublishCandidate(t.Context(), next, before[0].ConfigVersion, rev, store.PublishMeta{Source: "mcp"}, nil)
+				e.ok(err)
+			case "reset":
+				e.ok(e.ResetAILayer(t.Context(), rev))
+				e.ok(e.Publish(t.Context(), rev+1))
+			case "rollback":
+				// Version 4 has only an exact exception and d2 is not opted in.
+				e.ok(e.Rollback(t.Context(), 4))
+			}
+			for attempt := range 2 {
+				for _, old := range before {
+					out := e.output(old.Device)
+					if out.ConfigVersion != old.ConfigVersion || !bytes.Equal(old.Content, out.Content) || !bytes.Contains(out.Content, []byte("DOMAIN-REGEX,")) {
+						t.Errorf("attempt %d: %s partially exited at v%d", attempt, old.Device, out.ConfigVersion)
+					}
+				}
+				if attempt == 0 && e.recoverPublication(t.Context()) == nil {
+					t.Fatal("retry missed second write failure")
+				}
+			}
+			_, err = db.Exec(`DROP TRIGGER fail_second`)
+			e.ok(err)
+			e.ok(e.recoverPublication(t.Context()))
+			for _, old := range before {
+				if out := e.output(old.Device); out.ConfigVersion != old.ConfigVersion+1 || bytes.Contains(out.Content, []byte("DOMAIN-REGEX,")) || out.Error != "" {
+					t.Fatalf("%s failed to exit after recovery: v%d %s", old.Device, out.ConfigVersion, out.Error)
+				}
+			}
+		})
 	}
 }

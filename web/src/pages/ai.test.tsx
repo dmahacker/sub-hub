@@ -8,11 +8,12 @@ import { workspace, type Run, type Workspace } from '../lib/ai'
 import { readiness } from '../lib/ai-readiness'
 import { AI_LAYER } from '../lib/layers'
 import * as notifications from '../lib/toast'
-import type { Draft, Problem, View } from '../lib/types'
+import type { Config, Draft, Problem, View } from '../lib/types'
 import { AIPage } from './ai'
 import { AccessPanel } from './ai-access'
 import { RetryRunDialog } from './ai-run'
 import { Problems } from './traffic'
+import { MineTab } from './mine'
 
 // Render the existing form's confirmation surface without the browser-only portal.
 vi.mock(import('../ui'), async (original) => ({
@@ -104,6 +105,36 @@ it('does not promote built-in analysis without any device or traffic grant', () 
   const html = render(<AIPage />, { settings: { ...data.settings, enabled: true, scope: { ...scope, devices: [] } } })
   expect(html).toContain('调整授权')
   expect(html).not.toContain('开始分析')
+})
+
+it('keeps whole-instance visibility without offering a routing analysis or a failed analysis retry', () => {
+  const settings = { ...data.settings, enabled: true, scope: { ...scope, allTraffic: true, devices: [] } }
+  const html = render(<AIPage />, { settings, runs: [failed] })
+  expect(html).toContain('仅可查整实例流量')
+  expect(html).toContain('调整授权')
+  expect(html).not.toContain('开始分析')
+  expect(html).not.toMatch(/<button(?![^>]*disabled)[^>]*>重新运行/)
+  expect(render(<AIPage />, { settings: { ...settings, scope } })).toContain('开始分析')
+})
+
+it('only offers manual copies that leave the AI suffix anchor intact', () => {
+  const client = new QueryClient()
+  for (const layers of [[], [AI_LAYER]]) client.setQueryData(['view', layers], { sections: [], categories: [], problems: [] })
+  const renderRule = (rule: string) => {
+    const config: Config = {
+      base: { url: '', intervalHours: 24, useProxy: false }, defaultLine: '', knownCategories: null,
+      devices: [], lines: [], test: { url: '', interval: 300, tolerance: 50 },
+      layers: [{ id: AI_LAYER, name: 'AI', overlay: {
+        categories: [{ op: 'add', name: 'group', target: { kind: 'direct' } }],
+        sections: [{ op: 'add', id: 'own:ai', category: 'group', rules: [rule] }],
+      } }],
+    }
+    return renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/traffic?open=group']}><MineTab c={config} /></MemoryRouter></QueryClientProvider>)
+  }
+  expect(renderRule('DOMAIN,cdn.example.org')).toContain('>复制为人工覆盖</button>')
+  const suffix = renderRule('DOMAIN-SUFFIX,example.org')
+  expect(suffix).toContain('example.org')
+  expect(suffix).not.toContain('>复制为人工覆盖</button>')
 })
 
 it('collapses inactive access forms and shows device grants on active token cards', () => {

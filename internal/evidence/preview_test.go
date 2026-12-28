@@ -32,6 +32,32 @@ func simulation() routing.Result {
 	}}
 }
 
+func TestLimitSamplesPreservesRisksAtJSONBoundary(t *testing.T) {
+	r := Report{MatchedDomains: new(int), UnknownBytes: 42, Coverage: "完整",
+		Diff: []string{"+ suffix"}, Conflicts: []routing.Conflict{{Detail: strings.Repeat("冲突", 500)}},
+		Warnings: []string{strings.Repeat("冲突", 500), "估算有误差", "观测"}, observationCount: 1,
+		Routes: []Route{{Route: routing.Route{Domain: "one.example"}}, {Route: routing.Route{Domain: "two.example"}}},
+	}
+	want := r
+	want.Truncated = true
+	want.Warnings = []string{"估算有误差"}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{2, 1} {
+		limit := len(encoded) - (2 - n)
+		got, err := r.LimitSamples(limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(got)
+		if err != nil || len(data) > limit || !got.Truncated || len(got.Routes) != n || len(got.Conflicts) != 1 || !slices.Equal(got.Warnings, want.Warnings) || got.UnknownBytes != 42 {
+			t.Fatalf("budget=%d, encoded=%d, routes=%d, warnings=%d, error=%v", limit, len(data), len(got.Routes), len(got.Warnings), err)
+		}
+	}
+}
+
 func TestPreview(t *testing.T) {
 	f := setup(t, 1)
 	at := f.at.Add(time.Minute)

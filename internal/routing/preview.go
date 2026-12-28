@@ -40,11 +40,12 @@ type Result struct {
 }
 
 type Conflict struct {
-	Kind   string `json:"kind"`
-	Device string `json:"device"`
-	Rule   string `json:"rule"`
-	Line   string `json:"line"`
-	Detail string `json:"detail"`
+	Kind      string `json:"kind"`
+	Device    string `json:"device"`
+	Rule      string `json:"rule"`
+	Line      string `json:"line"`
+	Detail    string `json:"detail"`
+	Uncertain bool   `json:"uncertain"`
 }
 
 type Route struct {
@@ -332,8 +333,8 @@ func buildPreview(cfg model.Config, devices []string, changes []Change, resolve 
 	return next, result.Result, nil
 }
 
-func (r *Result) warn(kind, device, domain, rule, line, message string) {
+func (r *Result) warn(kind, device, domain, rule, line, message string, uncertain bool) {
 	detail := fmt.Sprintf("%s · %s：%s", device, domain, message)
 	r.Warnings = append(r.Warnings, detail)
-	r.Conflicts = append(r.Conflicts, Conflict{Kind: kind, Device: device, Rule: rule, Line: line, Detail: detail})
+	r.Conflicts = append(r.Conflicts, Conflict{Kind: kind, Device: device, Rule: rule, Line: line, Detail: detail, Uncertain: uncertain})
 }

@@ -2,6 +2,8 @@ package evidence
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,16 +15,17 @@ import (
 )
 
 type Report struct {
-	Manual         bool               `json:"manual"`
-	Devices        []string           `json:"devices"`
-	Diff           []string           `json:"diff"`
-	Routes         []Route            `json:"routes"`
-	MatchedDomains *int               `json:"matchedDomains,omitempty"`
-	Conflicts      []routing.Conflict `json:"conflicts,omitempty"`
-	UnknownBytes   int64              `json:"unknownBytes"`
-	Truncated      bool               `json:"truncated"`
-	Coverage       string             `json:"coverage"`
-	Warnings       []string           `json:"warnings"`
+	Manual           bool               `json:"manual"`
+	Devices          []string           `json:"devices"`
+	Diff             []string           `json:"diff"`
+	Routes           []Route            `json:"routes"`
+	MatchedDomains   *int               `json:"matchedDomains,omitempty"`
+	Conflicts        []routing.Conflict `json:"conflicts,omitempty"`
+	UnknownBytes     int64              `json:"unknownBytes"`
+	Truncated        bool               `json:"truncated"`
+	Coverage         string             `json:"coverage"`
+	Warnings         []string           `json:"warnings"`
+	observationCount int
 }
 
 type Route struct {
@@ -90,6 +93,7 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 	}
 	ids := lineIDs(db, cfg)
 	unknown := map[string]int64{}
+	var observations []string
 	for _, row := range s.Rows {
 		i, relevant := index[target{row.Device, row.Domain}]
 		if !relevant && row.Device != "" && (row.Domain != "" || !slices.Contains(result.Devices, row.Device)) {
@@ -98,7 +102,7 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 		bucket := unknown
 		line := ids[row.Line]
 		if relevant && line != "" && s.markers[row.Config].latest && s.matches(row, history[0], time.Time{}) {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("实际观测 %s / %s / %s → %s：%d 字节", row.Instance, row.Device, row.Domain, line, row.Bytes))
+			observations = append(observations, fmt.Sprintf("实际观测 %s / %s / %s → %s：%d 字节", row.Instance, row.Device, row.Domain, line, row.Bytes))
 			route := r.Routes[i]
 			if !route.Uncertain && line == route.Before {
 				if route.Before == route.After {
@@ -123,6 +127,47 @@ func Preview(ctx context.Context, db *stats.DB, st *store.Store, scope stats.AIS
 		r.Warnings = append(r.Warnings, "无相关流量样本，仅静态模拟")
 	}
 	r.Warnings = append(r.Warnings, "估算仅限可用样本，不代表实际节省")
+	r.observationCount = len(observations)
+	r.Warnings = append(r.Warnings, observations...)
+	return r, nil
+}
+
+// LimitSamples is only used for oversized tool responses. Keep the static
+// diff, conflicts and totals ahead of per-host routes and observation text.
+func (r Report) LimitSamples(limit int) (Report, error) {
+	r.Truncated = true
+	// Conflict details also appear verbatim as legacy warnings.
+	details := make(map[string]bool, len(r.Conflicts))
+	for _, conflict := range r.Conflicts {
+		details[conflict.Detail] = true
+	}
+	warnings := r.Warnings[:len(r.Warnings)-r.observationCount]
+	r.Warnings = slices.DeleteFunc(slices.Clone(warnings), func(text string) bool { return details[text] })
+	r.observationCount = 0
+	routes := r.Routes
+	r.Routes = routes[:0]
+	base, err := json.Marshal(r)
+	if err != nil {
+		return Report{}, err
+	}
+	remaining := limit - len(base)
+	if remaining < 0 {
+		return Report{}, errors.New("静态模拟结果超过工具预算")
+	}
+	for i, route := range routes {
+		data, err := json.Marshal(route)
+		if err != nil {
+			return Report{}, err
+		}
+		remaining -= len(data)
+		if i > 0 {
+			remaining-- // comma between array elements
+		}
+		if remaining < 0 {
+			break
+		}
+		r.Routes = routes[:i+1]
+	}
 	return r, nil
 }
 

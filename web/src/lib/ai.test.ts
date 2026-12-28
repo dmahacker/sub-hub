@@ -115,6 +115,12 @@ describe('AI layer in the ordinary editor', () => {
     expect(setTargets(config, AI_LAYER, ['group'], { kind: 'direct' })).toEqual(config)
     expect(replaceLine(config, 'l', { kind: 'direct' }, 'mine', [])).toEqual(config)
   })
+  it('does not insert a suffix override that would replace its own AI anchor', () => {
+    const rule = 'DOMAIN-SUFFIX,a.example'
+    const overlay = { ...layer.overlay, sections: layer.overlay.sections?.map((s) => ({ ...s, rules: [rule] })) }
+    const suffix = { ...config, layers: [{ ...layer, overlay }] }
+    expect(copyAIRule(suffix, 'own:ai', rule, '下载', { kind: 'direct' })).toBe(suffix)
+  })
   it('takes over an exact rule as a separately editable human override only for opted-in devices', () => {
     const copied = copyAIRule(config, 'own:ai', 'DOMAIN,a.example', '下载', { kind: 'direct' })
     const [manual, ai] = copied.layers
@@ -161,6 +167,7 @@ describe('workspace readiness', () => {
     const token = { ...write, scope: { ...scope, allTraffic: true, devices: [] } }
     const state = readiness({ ...mcp, tokens: [token] }, '', draft)
     expect(state.rows.every((row) => row.traffic && !row.submit)).toBe(true)
+    expect(state.canDiagnose).toBe(false)
     expect(state.uncovered).toHaveLength(1)
     expect(state.canPropose).toBe(false)
     expect(readiness({ ...mcp, tokens: [token], instances: [] }, '', draft).rows[0].traffic).toBe(false)

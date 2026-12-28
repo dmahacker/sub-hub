@@ -189,6 +189,9 @@ func TestDynamicExternalAnchorConflicts(t *testing.T) {
 		t.Fatal(result)
 	}
 	for i, conflict := range result.Conflicts {
+		if conflict.Uncertain != (i == 2) {
+			t.Errorf("incorrect uncertainty for %s", conflict.Rule)
+		}
 		if conflict.Detail != result.Warnings[i] {
 			t.Fatal("inconsistent conflict detail")
 		}
