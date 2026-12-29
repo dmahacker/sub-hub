@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -225,7 +226,21 @@ func checkLineHealth(h model.LineHealth) error {
 			return errors.New("预期状态码应为 100 到 599 或 *")
 		}
 	}
-	return checkTestOptions(h.TestOptions)
+	if err := checkTestOptions(h.TestOptions); err != nil {
+		return err
+	}
+	// CheckURL checks scheme and host, but a host can be just a port.
+	u, err := url.Parse(h.URL)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("测速地址缺少主机名")
+	}
+	if u.Port() != "" || strings.HasSuffix(u.Host, ":") {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return errors.New("测速端口应为 1 到 65535")
+		}
+	}
+	return nil
 }
 
 func checkTestOptions(test model.TestOptions) error {

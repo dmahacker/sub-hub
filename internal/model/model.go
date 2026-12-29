@@ -2,6 +2,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -30,6 +31,26 @@ type LineHealth struct {
 	MaxFailedTimes int    `json:"maxFailedTimes"`
 	Lazy           bool   `json:"lazy"`
 	ExpectedStatus string `json:"expectedStatus"`
+}
+
+// Only lazy and tolerance have valid zero values. Reject missing/null fields
+// rather than silently enabling continuous checks or removing hysteresis.
+func (h *LineHealth) UnmarshalJSON(data []byte) error {
+	type plain LineHealth
+	var wire struct {
+		plain
+		Lazy      *bool `json:"lazy"`
+		Tolerance *int  `json:"tolerance"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Lazy == nil || wire.Tolerance == nil {
+		return fmt.Errorf("线路健康检查缺少按需测速或容差设置")
+	}
+	*h = LineHealth(wire.plain)
+	h.Lazy, h.Tolerance = *wire.Lazy, *wire.Tolerance
+	return nil
 }
 
 // Feed is a remote rule document. IntervalHours 0 means manual updates only.
