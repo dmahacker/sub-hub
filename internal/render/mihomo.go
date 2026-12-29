@@ -15,13 +15,17 @@ import (
 type Mihomo struct{}
 
 type mihomoGroup struct {
-	Name      string   `yaml:"name"`
-	Type      string   `yaml:"type"`
-	Proxies   []string `yaml:"proxies"`
-	URL       string   `yaml:"url,omitempty"`
-	Interval  int      `yaml:"interval,omitempty"`
-	Tolerance int      `yaml:"tolerance,omitempty"`
-	Hidden    bool     `yaml:"hidden,omitempty"`
+	Name           string   `yaml:"name"`
+	Type           string   `yaml:"type"`
+	Proxies        []string `yaml:"proxies"`
+	URL            string   `yaml:"url,omitempty"`
+	Interval       int      `yaml:"interval,omitempty"`
+	Tolerance      int      `yaml:"tolerance,omitempty"`
+	Timeout        int      `yaml:"timeout,omitempty"`
+	MaxFailedTimes int      `yaml:"max-failed-times,omitempty"`
+	Lazy           *bool    `yaml:"lazy,omitempty"`
+	ExpectedStatus string   `yaml:"expected-status,omitempty"`
+	Hidden         bool     `yaml:"hidden,omitempty"`
 }
 
 func (Mihomo) Render(ir IR) ([]byte, error) {
@@ -39,10 +43,16 @@ func (Mihomo) Render(ir IR) ([]byte, error) {
 	for _, g := range ir.Groups {
 		m := mihomoGroup{Name: g.Name, Type: g.Kind, Proxies: g.Members, Hidden: g.Hidden}
 		if g.Kind != KindSelect {
-			m.URL, m.Interval = ir.Test.URL, ir.Test.Interval
-		}
-		if g.Kind == KindFastest {
-			m.Tolerance = ir.Test.Tolerance
+			test := ir.Test
+			if h := g.Health; h != nil {
+				test = h.TestOptions
+				m.Timeout, m.MaxFailedTimes = h.Timeout, h.MaxFailedTimes
+				m.Lazy, m.ExpectedStatus = &h.Lazy, h.ExpectedStatus
+			}
+			m.URL, m.Interval = test.URL, test.Interval
+			if g.Kind == KindFastest {
+				m.Tolerance = test.Tolerance
+			}
 		}
 		doc.Groups = append(doc.Groups, m)
 	}

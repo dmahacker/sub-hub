@@ -23,6 +23,15 @@ type TestOptions struct {
 	Tolerance int    `json:"tolerance"`
 }
 
+// LineHealth is a complete override, independent of future global changes.
+type LineHealth struct {
+	TestOptions
+	Timeout        int    `json:"timeout"` // milliseconds
+	MaxFailedTimes int    `json:"maxFailedTimes"`
+	Lazy           bool   `json:"lazy"`
+	ExpectedStatus string `json:"expectedStatus"`
+}
+
 // Feed is a remote rule document. IntervalHours 0 means manual updates only.
 type Feed struct {
 	URL           string `json:"url"`
@@ -37,14 +46,15 @@ const (
 )
 
 type Line struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Color   string   `json:"color"`
-	Sources []string `json:"sources"` // ordered source IDs
-	Regions []string `json:"regions"`
-	Include string   `json:"include"`
-	Exclude string   `json:"exclude"`
-	Mode    string   `json:"mode"`
+	ID      string      `json:"id"`
+	Name    string      `json:"name"`
+	Color   string      `json:"color"`
+	Sources []string    `json:"sources"` // ordered source IDs
+	Regions []string    `json:"regions"`
+	Include string      `json:"include"`
+	Exclude string      `json:"exclude"`
+	Mode    string      `json:"mode"`
+	Health  *LineHealth `json:"health,omitempty"`
 }
 
 // Layer changes the rules below it. When Feed is set, Overlay is ignored and

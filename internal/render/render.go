@@ -51,6 +51,7 @@ type Group struct {
 	Role       string
 	Members    []string
 	Hidden     bool
+	Health     *model.LineHealth
 }
 
 type Rule struct {
@@ -170,7 +171,7 @@ func Build(in Input) (IR, []rules.Problem) {
 			}
 			continue
 		}
-		g := Group{Name: l.Name, Kind: KindFastest, Role: identity.RoleLine}
+		g := Group{Name: l.Name, Kind: KindFastest, Role: identity.RoleLine, Health: l.Health}
 		if l.Mode == model.ModeManual {
 			g.Kind = KindSelect
 		}
@@ -188,6 +189,7 @@ func Build(in Input) (IR, []rules.Problem) {
 				continue
 			}
 			sub := Group{Name: l.Name + " · " + in.SourceNames[part.Source], Role: identity.RoleFallback, Kind: KindFastest, Members: part.Nodes, Hidden: true}
+			sub.Health = l.Health
 			hidden = append(hidden, sub)
 			g.Members = append(g.Members, sub.Name)
 		}

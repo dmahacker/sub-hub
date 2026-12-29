@@ -2,6 +2,7 @@ package render
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -87,6 +88,10 @@ type group struct {
 	URL       string   `yaml:"url"`
 	Interval  int      `yaml:"interval"`
 	Tolerance int      `yaml:"tolerance"`
+	Timeout   int      `yaml:"timeout"`
+	Failures  int      `yaml:"max-failed-times"`
+	Lazy      *bool    `yaml:"lazy"`
+	Status    string   `yaml:"expected-status"`
 }
 
 func build(t *testing.T, in Input) (IR, []byte, doc) {
@@ -115,6 +120,54 @@ func (d doc) group(t *testing.T, name string) group {
 	}
 	t.Fatalf("no group %q", name)
 	return group{}
+}
+
+func TestLineHealth(t *testing.T) {
+	in := input(t)
+	_, original, _ := build(t, in)
+	for _, key := range []string{"lazy:", "max-failed-times:", "timeout:", "expected-status:"} {
+		if strings.Contains(string(original), key) {
+			t.Fatalf("legacy config gained %s", key)
+		}
+	}
+	set := func(i int, jsonText string) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(jsonText), &in.Lines[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const override = `{"health":{"url":"https://probe.example/204","interval":60,"tolerance":25,"timeout":4500,"maxFailedTimes":2,"lazy":false,"expectedStatus":"204"}}`
+	set(0, override)
+	ir, _, d := build(t, in)
+	for _, name := range []string{"高质量", "高质量 · 机场 A", "高质量 · 机场 B"} {
+		g := d.group(t, name)
+		want := 25
+		if name == "高质量" {
+			want = 0
+		}
+		if g.URL != "https://probe.example/204" || g.Interval != 60 || g.Timeout != 4500 || g.Failures != 2 || g.Lazy == nil || *g.Lazy || g.Status != "204" || g.Tolerance != want {
+			t.Errorf("wrong policy: %+v", g)
+		}
+	}
+	if g := d.group(t, "大流量"); g.Interval != 300 || g.Lazy != nil || g.Tolerance != 50 {
+		t.Errorf("leaked: %+v", g)
+	}
+	validate(t, ir)
+	set(0, `{"health":null}`)
+	_, restored, _ := build(t, in)
+	if string(restored) != string(original) {
+		t.Error("inherit did not restore original subscription")
+	}
+	set(1, override)
+	_, _, d = build(t, in)
+	if g := d.group(t, "大流量"); g.Interval != 60 || g.Tolerance != 25 || g.Lazy == nil || *g.Lazy {
+		t.Errorf("auto: %+v", g)
+	}
+	in.Lines[1].Mode = model.ModeManual
+	_, _, d = build(t, in)
+	if g := d.group(t, "大流量"); g.URL != "" || g.Lazy != nil || g.Status != "" || g.Timeout != 0 {
+		t.Errorf("manual: %+v", g)
+	}
 }
 
 func validate(t *testing.T, ir IR) {

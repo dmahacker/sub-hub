@@ -137,6 +137,7 @@ type HistoryChange struct {
 var fieldLabels = map[string]string{
 	"Base": "基础库", "Lines": "线路", "Layers": "规则层", "Devices": "设备", "Test": "测速", "DefaultLine": "默认线路",
 	"URL": "链接", "Interval": "间隔", "Tolerance": "容差", "IntervalHours": "更新间隔", "UseProxy": "使用代理",
+	"Health": "健康检查", "TestOptions": "测速", "Timeout": "超时（毫秒）", "MaxFailedTimes": "触发复测的失败次数", "Lazy": "按需测速", "ExpectedStatus": "预期状态码",
 	"Name": "名称", "Color": "颜色", "Sources": "机场", "Regions": "地区", "Include": "包含", "Exclude": "排除", "Mode": "模式",
 	"Feed": "订阅", "Overlay": "覆盖", "Format": "格式", "Categories": "分类", "Sections": "规则段", "Rules": "规则",
 	"Op": "操作", "Target": "去向", "Kind": "类型", "Line": "线路", "Category": "分类", "Before": "在此之前", "After": "在此之后",

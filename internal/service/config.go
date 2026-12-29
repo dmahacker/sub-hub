@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"subhub/internal/fetch"
@@ -141,6 +142,11 @@ func checkConfig(cfg model.Config) error {
 		if l.Mode != model.ModeAuto && l.Mode != model.ModeFallback && l.Mode != model.ModeManual {
 			return fmt.Errorf("线路“%s”的选择方式无效", l.Name)
 		}
+		if l.Health != nil {
+			if err := checkLineHealth(*l.Health); err != nil {
+				return fmt.Errorf("线路“%s”：%w", l.Name, err)
+			}
+		}
 		if _, err := lines.Select(l, nil); err != nil {
 			return fmt.Errorf("线路“%s”：%w", l.Name, err)
 		}
@@ -203,10 +209,30 @@ func checkConfig(cfg model.Config) error {
 		}
 	}
 
-	if err := fetch.CheckURL(cfg.Test.URL); err != nil {
+	return checkTestOptions(cfg.Test)
+}
+
+func checkLineHealth(h model.LineHealth) error {
+	if h.Timeout < 1000 || h.Timeout > 60000 {
+		return errors.New("测速超时应为 1000 到 60000 毫秒")
+	}
+	if h.MaxFailedTimes < 2 || h.MaxFailedTimes > 100 {
+		return errors.New("触发复测的失败次数应为 2 到 100 次")
+	}
+	if h.ExpectedStatus != "*" {
+		code, err := strconv.Atoi(h.ExpectedStatus)
+		if err != nil || len(h.ExpectedStatus) != 3 || code < 100 || code > 599 {
+			return errors.New("预期状态码应为 100 到 599 或 *")
+		}
+	}
+	return checkTestOptions(h.TestOptions)
+}
+
+func checkTestOptions(test model.TestOptions) error {
+	if err := fetch.CheckURL(test.URL); err != nil {
 		return fmt.Errorf("测速地址：%w", err)
 	}
-	if cfg.Test.Interval < 10 || cfg.Test.Interval > 86400 || cfg.Test.Tolerance < 0 || cfg.Test.Tolerance > 10000 {
+	if test.Interval < 10 || test.Interval > 86400 || test.Tolerance < 0 || test.Tolerance > 10000 {
 		return errors.New("测速间隔应为 10 到 86400 秒，容差应为 0 到 10000 毫秒")
 	}
 	return nil
