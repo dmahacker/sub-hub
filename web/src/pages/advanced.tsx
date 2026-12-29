@@ -29,7 +29,7 @@ function TestOptions({ c }: { c: Config }) {
   const [f, setF] = useState({ url: c.test.url, interval: String(c.test.interval), tolerance: String(c.test.tolerance) })
   const next = { url: f.url.trim(), interval: Number(f.interval), tolerance: Number(f.tolerance) }
   return (
-    <Block title="测速" hint="设备用它判断哪个节点最快。测速在设备上进行。发布后生效。">
+    <Block title="测速" hint="仅用于跟随全局的线路。可在编辑线路时单独选择健康检查策略。发布后由设备测速。">
       <form className="stack" style={{ width: '100%', justifyItems: 'start' }} onSubmit={(e) => { e.preventDefault(); void changeDraft((x) => ({ ...x, test: next }), '已修改测速设置') }}>
         <div style={{ width: '100%' }}><TextField label="测速地址" type="url" required value={f.url} onChange={(url) => setF({ ...f, url })} /></div>
         <div className="fields">

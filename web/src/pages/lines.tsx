@@ -4,7 +4,8 @@ import { changeDraft, useDraft, usePreview, useSources, useView } from '../lib/d
 import { COLORS, MODES, newId, plain, REGIONS } from '../lib/format'
 import { aiUsesLine } from '../lib/layers'
 import { replaceLine } from '../lib/overlay'
-import type { Line, LineMode, Source } from '../lib/types'
+import type { Config, Line, LineMode, Source } from '../lib/types'
+import { HealthEditor, healthName } from './line-health'
 import { Badge, Button, Checkbox, Choices, Dot, Empty, FormDialog, IconButton, Loading, More, PageHeader, TextField } from '../ui'
 import { decode, destinations, followers, makeEditing } from './editing'
 import { routeOf } from './overview'
@@ -34,7 +35,7 @@ export function LinesPage() {
           {c.lines.map((l) => <LineRow key={l.id} l={l} all={sources.data} onEdit={() => setEditing(l)} />)}
         </div>
       ) : <Empty title="还没有线路" action={add}>比如把稳定的机场放进“高质量”，把便宜的放进“大流量”。</Empty>}
-      {editing && <LineDialog line={editing} all={sources.data} exists={c.lines.some((l) => l.id === editing.id)} onClose={() => setEditing(null)} />}
+      {editing && <LineDialog line={editing} defaults={c.test} all={sources.data} exists={c.lines.some((l) => l.id === editing.id)} onClose={() => setEditing(null)} />}
     </>
   )
 }
@@ -53,7 +54,7 @@ function LineRow({ l, all, onEdit }: { l: Line; all: Source[]; onEdit: () => voi
           {names.length ? names.join(l.mode === 'fallback' ? ' → ' : '、') : <span className="warn-text">还没有机场或节点</span>}
           {filters.length > 0 && <div className="sub">{filters.join(' · ')}</div>}
         </div>
-        <div className="mode muted">{MODES[l.mode]}</div>
+        <div className="mode muted">{MODES[l.mode]}{l.mode !== 'manual' && l.health && <div className="sub">{healthName(l.health)} · {l.health.interval}s</div>}</div>
         <div className={`number ${count === 0 ? 'warn-text' : ''}`}>{count === undefined ? '' : `${count} 个`}</div>
         <div className="buttons"><IconButton label={`编辑 ${l.name}`} onClick={onEdit}><Pencil size={16} /></IconButton></div>
       </div>
@@ -61,7 +62,7 @@ function LineRow({ l, all, onEdit }: { l: Line; all: Source[]; onEdit: () => voi
   )
 }
 
-function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[]; exists: boolean; onClose: () => void }) {
+function LineDialog({ line, defaults, all, exists, onClose }: { line: Line; defaults: Config['test']; all: Source[]; exists: boolean; onClose: () => void }) {
   const [l, setL] = useState(line)
   const set = (change: Partial<Line>) => setL({ ...l, ...change })
   const chosen = (l.sources ?? []).filter((id) => all.some((s) => s.id === id))
@@ -73,11 +74,14 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
     ;[list[i], list[i + by]] = [list[i + by], list[i]]
     set({ sources: list })
   }
-  const save = () => changeDraft((c) => ({
-    ...c,
-    lines: c.lines.some((x) => x.id === l.id) ? c.lines.map((x) => (x.id === l.id ? { ...l, name: l.name.trim() } : x)) : [...c.lines, { ...l, name: l.name.trim() }],
-    defaultLine: c.defaultLine || l.id,
-  }), `${exists ? '已保存' : '已新建'}线路 ${l.name}`)
+  const save = () => {
+    const next = { ...l, name: l.name.trim(), health: l.mode === 'manual' ? undefined : l.health }
+    return changeDraft((c) => ({
+      ...c,
+      lines: c.lines.some((x) => x.id === l.id) ? c.lines.map((x) => (x.id === l.id ? next : x)) : [...c.lines, next],
+      defaultLine: c.defaultLine || l.id,
+    }), `${exists ? '已保存' : '已新建'}线路 ${next.name}`)
+  }
   const [removing, setRemoving] = useState(false)
   if (removing) return <DeleteLine line={line} onClose={onClose} />
   const ordered = [...chosen.map((id) => all.find((s) => s.id === id)!), ...all.filter((s) => !chosen.includes(s.id))]
@@ -111,6 +115,7 @@ function LineDialog({ line, all, exists, onClose }: { line: Line; all: Source[];
         ) : <p className="muted">还没有机场或节点，请先到节点页添加。</p>}
       </div>
       <Choices label="怎么选节点" value={l.mode} onChange={(mode) => set({ mode })} options={(Object.keys(MODES) as LineMode[]).map((mode) => ({ value: mode, label: MODES[mode] }))} hint={modeHints[l.mode]} />
+      <HealthEditor mode={l.mode} defaults={defaults} value={l.health} onChange={(health) => set({ health })} />
       <div className="field">
         <span className="label">只用这些地区的节点</span>
         <div className="choices">

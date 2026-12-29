@@ -18,6 +18,12 @@ export interface Overlay { categories?: CategoryOp[]; sections?: SectionOp[]; ru
 
 export interface Feed { url: string; intervalHours: number; useProxy: boolean }
 export type LineMode = 'auto' | 'fallback' | 'manual'
+export type LineHealth = Config['test'] & {
+  timeout: number
+  maxFailedTimes: number
+  lazy: boolean
+  expectedStatus: string
+}
 export interface Line {
   id: string
   name: string
@@ -27,6 +33,7 @@ export interface Line {
   include: string
   exclude: string
   mode: LineMode
+  health?: LineHealth
 }
 export interface Layer { id: string; name: string; feed?: Feed; overlay: Overlay }
 export interface Device { id: string; name: string; layers: string[] | null; format: string }
